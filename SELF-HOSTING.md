@@ -134,6 +134,29 @@ http:
 
 ---
 
+### 1.5 Middleware chain (literal, from AGENTS.md)
+
+Deprecated `traefik-shuul-reporter` middleware chain, kept verbatim from `AGENTS.md`:
+
+```yaml
+middlewares:
+  shuul-auth:
+    forwardAuth:
+      address: "http://shuul:3000/api/v1/shuul"
+  shuul-reporter:
+    plugin:
+      shuul-reporter:
+        shuulUrl: "http://shuul:3000/api/v1/report"
+        timeoutMs: 500
+        reportClientIP: true
+
+routers:
+  my-app:
+    middlewares:
+      - shuul-auth      # 1º: WAF (allow/deny)
+      - shuul-reporter  # 2º: Report (rate limit)
+```
+
 ## 2. Feeding the Jail pipeline with Traefik access logs
 
 The Jail pipeline (fail2ban-style rate limiting) needs to observe the status codes your backends return. The legacy `shuul-reporter` Traefik plugin pushed those observations to `POST /api/v1/report`; the current design **pulls** them instead, streaming Traefik's access logs straight from the Docker Engine log API — or, as a lower-priority alternative kept for existing deployments, from the systemd journal through `systemd-journal-gatewayd`:
