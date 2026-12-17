@@ -131,6 +131,7 @@ dependencies = [
 name = "backend"
 version = "0.25.0"
 dependencies = [
+ "aho-corasick",
  "axum",
  "chrono",
  "dotenv",
@@ -138,6 +139,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "ipnetwork",
  "jsonwebtoken",
  "maxminddb",
  "moka",

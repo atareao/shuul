@@ -185,7 +185,7 @@ Each condition is `{collection, key, transformations, operator, pattern}`. On to
 | `request_extension` | forbidden | the substring after the last dot of the basename, when the dot is not the first character |
 | `is_tor` | forbidden | whether the request comes from a known Tor exit node — a boolean, not a string |
 
-`key` is mandatory exactly when the collection requires it and rejected otherwise. Any other rejection — unknown collection, a pattern that does not compile, `transformations` that do not resolve, an `operator` that is not valid for its collection, or a pattern that does not fit its operator — is a `400` and the rule is **not** stored. `operator` is optional and defaults to `@rx`. Seven operators are selectable — `@rx` (regular expression), `@contains`, `@streq`, `@beginsWith`, `@endsWith`, `@within` and `@unconditionalMatch` — and `@truthy` is the boolean operator, accepted **only** for the `is_tor` collection (no pattern, no key, no transformations). See **Matching operators** below for what each one does.
+`key` is mandatory exactly when the collection requires it and rejected otherwise. Any other rejection — unknown collection, a pattern that does not compile, `transformations` that do not resolve, an `operator` that is not valid for its collection, or a pattern that does not fit its operator — is a `400` and the rule is **not** stored. `operator` is optional and defaults to `@rx`. Nine operators are selectable — `@rx` (regular expression), `@contains`, `@streq`, `@beginsWith`, `@endsWith`, `@within`, `@pm`, `@ipMatch` and `@unconditionalMatch` — and `@truthy` is the boolean operator, accepted **only** for the `is_tor` collection (no pattern, no key, no transformations). See **Matching operators** below for what each one does.
 
 A keyed collection is resolved **by name**: `request_cookies[PHPSESSID]` is the evidence key a cookie condition logs, so two conditions over the same collection with different keys are told apart in the audit log.
 
@@ -233,7 +233,7 @@ In **simple** mode the historical **Tor Exit Node** toggle still projects to exa
 The rule dialog authors both forms from its **Conditions** tab, through a Simple / Advanced switch:
 
 - **Simple** is the historical form: the 14 fields, and `conditions` is left out of the request (the backend projects the 14 fields).
-- **Advanced** authors an ordered list of conditions. Each row offers the collection, the key — only when the collection requires it —, the transformation chips, the pattern, and the **operator**, chosen from the seven eligible operators and defaulting to `@rx`; picking `@unconditionalMatch` hides the pattern field (that operator takes no pattern), and for the `is_tor` collection the operator is a fixed `@truthy` with the pattern, key and transformation controls hidden. `Add condition` appends an empty row and `Remove` drops one. The list travels as `conditions`, **even when it is empty**. The tabs of the 14 fields (Network, Location, Request) are disabled, with a note that those fields are stored but take no part in matching; they still travel in the request.
+- **Advanced** authors an ordered list of conditions. Each row offers the collection, the key — only when the collection requires it —, the transformation chips, the pattern, and the **operator**, chosen from the nine eligible operators and defaulting to `@rx`; picking `@unconditionalMatch` hides the pattern field (that operator takes no pattern), and for the `is_tor` collection the operator is a fixed `@truthy` with the pattern, key and transformation controls hidden. `Add condition` appends an empty row and `Remove` drops one. The list travels as `conditions`, **even when it is empty**. The tabs of the 14 fields (Network, Location, Request) are disabled, with a note that those fields are stored but take no part in matching; they still travel in the request.
 
 Two transitions:
 
@@ -256,6 +256,8 @@ Every condition compares the value — **after** its transformation pipeline has
 | `@beginsWith` | the value **starts with** the pattern. |
 | `@endsWith` | the value **ends with** the pattern. |
 | `@within` | the value is equal to **any one** of the pattern's comma-separated items. |
+| `@pm` | space-separated word list, case-insensitive ASCII; matches if the value contains any of the words. |
+| `@ipMatch` | comma-separated addresses/CIDR ranges; matches if the value is an IP address inside any of the networks; a non-IP value does not match. |
 | `@unconditionalMatch` | the collection is **present**, whatever its value. Takes no pattern. |
 
 `@truthy` is not in this list: it is the fixed operator of the boolean `is_tor` collection (see **The Tor filter** above), with no selector and no pattern.
@@ -268,14 +270,18 @@ Every condition compares the value — **after** its transformation pipeline has
 ```json
 {
   "conditions": [
-    { "collection": "method", "operator": "@within", "pattern": "GET,POST" }
+    { "collection": "method", "operator": "@within", "pattern": "GET,POST" },
+    { "collection": "user_agent", "operator": "@pm", "pattern": "curl wget nikto" },
+    { "collection": "ip_address", "operator": "@ipMatch", "pattern": "10.0.0.0/8,192.168.1.100" }
   ]
 }
 ```
 
-Two things to keep in mind:
+Things to keep in mind:
 
 - **`@within` takes a comma-separated list.** Items are trimmed of surrounding spaces, so `GET, POST` and `GET ,POST` mean the same. But an **empty item nullifies the whole condition**: a stray comma (`GET,,POST`) makes the condition fail for every value — an empty item is **not** a wildcard, so mind the commas.
+- **`@pm` takes a space-separated word list.** Matching is case-insensitive (ASCII), so a pattern containing `curl` matches a `Curl/8.0` user agent; empty items are dropped, so a pattern of only spaces is rejected with a `400`.
+- **`@ipMatch` takes comma-separated addresses and CIDR ranges.** A bare address gets the full mask implicitly (`192.168.1.100` means `192.168.1.100/32`); an item that does not parse is a `400`, and a request value that is not an IP never matches.
 - **`@unconditionalMatch` matches any present value**, but does **not** match an absent collection: if the request carries nothing for that collection, the condition fails. It takes an empty pattern, and the editor hides the pattern field for it.
 
 ### Rule Modes

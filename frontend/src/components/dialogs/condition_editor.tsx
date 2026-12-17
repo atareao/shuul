@@ -60,7 +60,7 @@ export default function ConditionEditor({
    *
    * La clave sólo se ofrece —y se exige— en las colecciones que la resuelven por
    * nombre; en el resto no aparece. Cada fila de texto ofrece un selector de
-   * operador con los siete del catálogo —`@rx` por defecto—, y el campo de patrón
+   * operador con los nueve del catálogo —`@rx` por defecto—, y el campo de patrón
    * se oculta cuando el operador elegido no lo exige (`@unconditionalMatch`). La
    * booleana `is_tor` es la excepción: fija `@truthy` **sin selector** —ofrecerlo
    * insinuaría una elección que el backend rechaza— y omite patrón, clave y
@@ -200,7 +200,7 @@ export default function ConditionEditor({
             La booleana `is_tor` conserva su operador **fijo** como texto: ofrecer
             el selector insinuaría una elección que el backend rechaza con `400`
             —`@truthy` es exclusivo de `is_tor`—. El resto de filas eligen el suyo
-            entre los siete del catálogo, con `@rx` por defecto.
+            entre los nueve del catálogo, con `@rx` por defecto.
           */}
           {isTor ? (
             <Flex align="center" gap="small">
@@ -220,12 +220,12 @@ export default function ConditionEditor({
                 value={row.operator}
                 onChange={(value) => onOperatorChange(row.uid, value)}
                 disabled={disabled}
-                // El catálogo es de siete opciones cortas: se rinde completo y
+                // El catálogo es de nueve opciones cortas: se rinde completo y
                 // **sin** la lista virtualizada de antd a propósito, para que el
                 // desplegable sea determinista. La virtualización no mide alturas
                 // en jsdom y monta sólo un subconjunto de las opciones, así que
-                // con ella el test no podría enumerar las siete; con
-                // `virtual={false}` las siete están siempre en el DOM y la opción
+                // con ella el test no podría enumerar las nueve; con
+                // `virtual={false}` las nueve están siempre en el DOM y la opción
                 // se localiza por su `title`.
                 virtual={false}
                 options={CONDITION_OPERATOR_OPTIONS}

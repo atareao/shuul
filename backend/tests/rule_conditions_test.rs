@@ -2233,7 +2233,7 @@ async fn test_unresolvable_operator_row_is_discarded_with_diagnostic() {
         0,
         "ip_address",
         "",
-        "@ipMatch",
+        "@detectSQLi",
         "10.0.0.0/8",
     )
     .await;
@@ -2344,7 +2344,7 @@ async fn test_advanced_rule_rejects_unknown_operator() {
 
     let payload = json!({
         "name": "so-unknown-operator",
-        "conditions": [condition_with_operator_json("ip_address", "@ipMatch", "10.0.0.0/8")],
+        "conditions": [condition_with_operator_json("ip_address", "@detectSQLi", "10.0.0.0/8")],
     });
 
     let (status, response) = call_rules_api(&state, Method::POST, "/", Some(payload)).await;
@@ -2625,4 +2625,363 @@ async fn test_advanced_rule_round_trips_all_six_string_operators() {
         read_conditions[5]["operator"], "@unconditionalMatch",
         "`@unconditionalMatch` debe reconstruirse como tal al releer"
     );
+}
+
+// ---------------------------------------------------------------------------
+// F2c-2 — operadores `@pm` y `@ipMatch`: persistencia y round-trip
+// ---------------------------------------------------------------------------
+
+/// 1.4.1 una regla avanzada con `@pm` y `@ipMatch` sobrevive el ciclo
+/// escritura-lectura con su nombre y su patrón **canónicos**.
+#[tokio::test]
+async fn test_advanced_rule_persists_pm_and_ipmatch_and_round_trips() {
+    let pool = create_migrated_pool().await;
+    let state = build_app_state(pool.clone());
+
+    let payload = json!({
+        "name": "pm-ipmatch-round-trip",
+        "description": "",
+        "weight": 100,
+        "mode": "enforce",
+        "pipeline": "waf",
+        "allow": false,
+        "active": true,
+        "conditions": [
+            condition_with_operator_json("user_agent", "@pm", "curl wget nikto"),
+            condition_with_operator_json("ip_address", "@ipMatch", "10.0.0.0/8,172.16.0.0/12"),
+        ],
+    });
+
+    let (status, response) = call_rules_api(&state, Method::POST, "/", Some(payload)).await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "una regla con `@pm` y `@ipMatch` debe aceptarse; respuesta: {response}"
+    );
+
+    let rule_id: i32 = sqlx::query_scalar("SELECT id FROM rules WHERE name = ?")
+        .bind("pm-ipmatch-round-trip")
+        .fetch_one(&pool)
+        .await
+        .expect("id de pm-ipmatch-round-trip");
+
+    let rows = stored_conditions(&pool, rule_id).await;
+    assert_eq!(
+        rows.len(),
+        2,
+        "deben persistirse las dos condiciones; almacenadas: {rows:?}"
+    );
+    assert_eq!(
+        (rows[0].operator.as_str(), rows[0].pattern.as_str()),
+        ("@pm", "curl wget nikto"),
+        "`@pm` debe persistir su nombre y su patrón canónicos"
+    );
+    assert_eq!(
+        (rows[1].operator.as_str(), rows[1].pattern.as_str()),
+        ("@ipMatch", "10.0.0.0/8,172.16.0.0/12"),
+        "`@ipMatch` debe persistir su nombre y su patrón canónicos"
+    );
+
+    let (status, read) =
+        call_rules_api(&state, Method::GET, &format!("/?id={rule_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "lectura: {read}");
+    let conditions = read["data"]["conditions"].as_array().unwrap_or_else(|| {
+        panic!("la representación de la regla debe incluir `conditions`: {read}")
+    });
+    assert_eq!(
+        conditions.len(),
+        2,
+        "la lectura debe devolver las dos condiciones; leídas: {conditions:?}"
+    );
+    for (index, (operator, pattern)) in [
+        ("@pm", "curl wget nikto"),
+        ("@ipMatch", "10.0.0.0/8,172.16.0.0/12"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(
+            conditions[index]["operator"], *operator,
+            "la condición {index} debe releerse con su operador"
+        );
+        assert_eq!(
+            conditions[index]["pattern"], *pattern,
+            "la condición {index} debe releerse con su patrón canónico"
+        );
+    }
+}
+
+/// 1.4.2 el patrón de `@pm` se canoniza al persistir (`curl  wget   nikto` →
+/// `curl wget nikto`) y reenviar lo leído persiste lo mismo.
+#[tokio::test]
+async fn test_advanced_rule_canonicalizes_pm_pattern_on_persist() {
+    let pool = create_migrated_pool().await;
+    let state = build_app_state(pool.clone());
+
+    let payload = json!({
+        "name": "pm-canonical",
+        "conditions": [condition_with_operator_json("user_agent", "@pm", "curl  wget   nikto")],
+    });
+
+    let (status, response) = call_rules_api(&state, Method::POST, "/", Some(payload)).await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "`@pm` debe aceptarse; respuesta: {response}"
+    );
+
+    let rule_id: i32 = sqlx::query_scalar("SELECT id FROM rules WHERE name = ?")
+        .bind("pm-canonical")
+        .fetch_one(&pool)
+        .await
+        .expect("id de pm-canonical");
+
+    let rows = stored_conditions(&pool, rule_id).await;
+    assert_eq!(rows.len(), 1, "la condición debe persistirse; {rows:?}");
+    assert_eq!(rows[0].operator, "@pm", "el operador debe ser `@pm`");
+    assert_eq!(
+        rows[0].pattern, "curl wget nikto",
+        "el patrón almacenado debe unir los elementos por **un** espacio"
+    );
+
+    // ── Reenvío estable: se lee, se reenvía y se vuelve a leer lo mismo ──
+    // Mismo mecanismo que `test_advanced_rule_round_trip_is_stable`: GET de la
+    // regla, PATCH con las condiciones leídas y comprobación de que el patrón
+    // almacenado sigue siendo el canónico.
+    let (status, read) =
+        call_rules_api(&state, Method::GET, &format!("/?id={rule_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "lectura: {read}");
+    let read_conditions = read["data"]["conditions"]
+        .as_array()
+        .unwrap_or_else(|| panic!("la lectura debe incluir `conditions`: {read}"))
+        .clone();
+
+    let mut update = serde_json::to_value(blank_update_rule(rule_id, "pm-canonical"))
+        .expect("serializar la actualización");
+    update["conditions"] = Value::Array(read_conditions);
+    let (status, patched) = call_rules_api(&state, Method::PATCH, "/", Some(update)).await;
+    assert_eq!(status, StatusCode::OK, "edición: {patched}");
+
+    let rows_after = stored_conditions(&pool, rule_id).await;
+    assert_eq!(
+        rows_after.len(),
+        1,
+        "la condición debe seguir persistiéndose; {rows_after:?}"
+    );
+    assert_eq!(
+        rows_after[0].pattern, "curl wget nikto",
+        "reenviar lo leído debe persistir el mismo patrón canónico"
+    );
+}
+
+/// 1.4.3 el patrón de `@ipMatch` se canoniza al persistir
+/// (`10.0.0.0/8, 192.168.1.100` → `10.0.0.0/8,192.168.1.100/32`) y reenviar lo
+/// leído persiste lo mismo.
+#[tokio::test]
+async fn test_advanced_rule_canonicalizes_ipmatch_pattern_on_persist() {
+    let pool = create_migrated_pool().await;
+    let state = build_app_state(pool.clone());
+
+    let payload = json!({
+        "name": "ipmatch-canonical",
+        "conditions": [
+            condition_with_operator_json("ip_address", "@ipMatch", "10.0.0.0/8, 192.168.1.100")
+        ],
+    });
+
+    let (status, response) = call_rules_api(&state, Method::POST, "/", Some(payload)).await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "`@ipMatch` debe aceptarse; respuesta: {response}"
+    );
+
+    let rule_id: i32 = sqlx::query_scalar("SELECT id FROM rules WHERE name = ?")
+        .bind("ipmatch-canonical")
+        .fetch_one(&pool)
+        .await
+        .expect("id de ipmatch-canonical");
+
+    let rows = stored_conditions(&pool, rule_id).await;
+    assert_eq!(rows.len(), 1, "la condición debe persistirse; {rows:?}");
+    assert_eq!(
+        rows[0].operator, "@ipMatch",
+        "el operador debe ser `@ipMatch`"
+    );
+    assert_eq!(
+        rows[0].pattern, "10.0.0.0/8,192.168.1.100/32",
+        "el patrón almacenado debe unir las redes por coma sin espacios y con la \
+         máscara completa"
+    );
+
+    // ── Reenvío estable: mismo mecanismo que el test anterior ──
+    let (status, read) =
+        call_rules_api(&state, Method::GET, &format!("/?id={rule_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "lectura: {read}");
+    let read_conditions = read["data"]["conditions"]
+        .as_array()
+        .unwrap_or_else(|| panic!("la lectura debe incluir `conditions`: {read}"))
+        .clone();
+
+    let mut update = serde_json::to_value(blank_update_rule(rule_id, "ipmatch-canonical"))
+        .expect("serializar la actualización");
+    update["conditions"] = Value::Array(read_conditions);
+    let (status, patched) = call_rules_api(&state, Method::PATCH, "/", Some(update)).await;
+    assert_eq!(status, StatusCode::OK, "edición: {patched}");
+
+    let rows_after = stored_conditions(&pool, rule_id).await;
+    assert_eq!(
+        rows_after.len(),
+        1,
+        "la condición debe seguir persistiéndose; {rows_after:?}"
+    );
+    assert_eq!(
+        rows_after[0].pattern, "10.0.0.0/8,192.168.1.100/32",
+        "reenviar lo leído debe persistir el mismo patrón canónico"
+    );
+}
+
+/// 1.4.4 una fila con `@pm` de solo espacios y una con `@ipMatch` con un
+/// elemento irresoluble se descartan; un operador fuera del vocabulario sigue
+/// descartándose y la fila resoluble sobrevive.
+#[tokio::test]
+async fn test_pm_and_ipmatch_unresolvable_rows_are_discarded() {
+    let pool = create_migrated_pool().await;
+    let rule_id = insert_legacy_rule(&pool, "pm-ipmatch-unresolvable", 0, None).await;
+
+    // `@pm` con un patrón de solo espacios: no deja ningún elemento tras partir.
+    insert_raw_condition(&pool, rule_id, 0, "user_agent", "", "@pm", "   ").await;
+    // `@ipMatch` con un elemento irresoluble en medio de la lista.
+    insert_raw_condition(
+        &pool,
+        rule_id,
+        1,
+        "ip_address",
+        "",
+        "@ipMatch",
+        "10.0.0.0/8,192.168.999.999",
+    )
+    .await;
+    // Un operador fuera del vocabulario sigue descartándose.
+    insert_raw_condition(&pool, rule_id, 2, "query", "", "@detectSQLi", "union").await;
+    // Una fila resoluble: sobrevive.
+    insert_raw_condition(&pool, rule_id, 3, "path", "", "@pm", "admin").await;
+
+    let cache = CacheRule::read_all_active(&pool)
+        .await
+        .expect("leer las reglas activas");
+    let cached = cache
+        .iter()
+        .find(|cache_rule| cache_rule.rule.id == rule_id)
+        .expect("la regla debe seguir cargando pese a las filas irresolubles");
+
+    let survivors: Vec<(&str, &str)> = cached
+        .conditions
+        .iter()
+        .map(|condition| (condition.collection.field_name(), condition.operator.name()))
+        .collect();
+    assert_eq!(
+        survivors,
+        vec![("path", "@pm")],
+        "solo la fila resoluble debe sobrevivir; obtenidas: {:?}",
+        cached.conditions
+    );
+}
+
+/// 1.3.1/1.3.2 un `@pm` sin patrones y un `@ipMatch` con un elemento
+/// irresoluble se rechazan con 400 por la API, y la regla NO se almacena.
+#[tokio::test]
+async fn test_advanced_rule_rejects_pm_and_ipmatch_with_invalid_patterns() {
+    let pool = create_migrated_pool().await;
+    let state = build_app_state(pool.clone());
+
+    // `@pm` con un patrón de solo espacios: no deja ningún elemento.
+    let pm_blank = json!({
+        "name": "pm-blank",
+        "conditions": [condition_with_operator_json("user_agent", "@pm", "   ")],
+    });
+    let (status, response) = call_rules_api(&state, Method::POST, "/", Some(pm_blank)).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "«@pm» sin patrones debe rechazarse con 400; respuesta: {response}"
+    );
+
+    // `@pm` con el patrón vacío.
+    let pm_empty = json!({
+        "name": "pm-empty",
+        "conditions": [condition_with_operator_json("user_agent", "@pm", "")],
+    });
+    let (status, response) = call_rules_api(&state, Method::POST, "/", Some(pm_empty)).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "«@pm» con patrón vacío debe rechazarse con 400; respuesta: {response}"
+    );
+
+    // `@ipMatch` con un elemento irresoluble en medio de la lista.
+    let ip_bad = json!({
+        "name": "ipmatch-bad",
+        "conditions": [
+            condition_with_operator_json("ip_address", "@ipMatch", "10.0.0.0/8,192.168.999.999")
+        ],
+    });
+    let (status, response) = call_rules_api(&state, Method::POST, "/", Some(ip_bad)).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "«@ipMatch» con un elemento irresoluble debe rechazarse con 400; respuesta: {response}"
+    );
+
+    // `@ipMatch` con el patrón vacío.
+    let ip_empty = json!({
+        "name": "ipmatch-empty",
+        "conditions": [condition_with_operator_json("ip_address", "@ipMatch", "")],
+    });
+    let (status, response) = call_rules_api(&state, Method::POST, "/", Some(ip_empty)).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "«@ipMatch» con patrón vacío debe rechazarse con 400; respuesta: {response}"
+    );
+
+    // Ninguna de las cuatro reglas rechazadas debe almacenarse.
+    for name in ["pm-blank", "pm-empty", "ipmatch-bad", "ipmatch-empty"] {
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM rules WHERE name = ?")
+            .bind(name)
+            .fetch_one(&pool)
+            .await
+            .expect("contar reglas");
+        assert_eq!(count, 0, "la regla rechazada «{name}» NO debe almacenarse");
+    }
+}
+
+/// 1.3.3 `@pm` y `@ipMatch` sobre la colección booleana `is_tor` se rechazan con
+/// 400 por la API.
+#[tokio::test]
+async fn test_advanced_rule_rejects_pm_and_ipmatch_on_is_tor() {
+    let pool = create_migrated_pool().await;
+    let state = build_app_state(pool.clone());
+
+    for (name, operator, pattern) in [
+        ("pm-on-is-tor", "@pm", "curl"),
+        ("ipmatch-on-is-tor", "@ipMatch", "10.0.0.0/8"),
+    ] {
+        let rejected = json!({
+            "name": name,
+            "conditions": [condition_with_operator_json("is_tor", operator, pattern)],
+        });
+        let (status, response) = call_rules_api(&state, Method::POST, "/", Some(rejected)).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "«{operator}» sobre `is_tor` debe rechazarse con 400; respuesta: {response}"
+        );
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM rules WHERE name = ?")
+            .bind(name)
+            .fetch_one(&pool)
+            .await
+            .expect("contar reglas");
+        assert_eq!(count, 0, "la regla rechazada «{name}» NO debe almacenarse");
+    }
 }

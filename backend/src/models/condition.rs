@@ -15,6 +15,8 @@
 
 use crate::models::transformation::TransformationPipeline;
 use crate::models::{NewRequest, Rule};
+use aho_corasick::AhoCorasick;
+use ipnetwork::IpNetwork;
 use regex::Regex;
 use std::borrow::Cow;
 
@@ -248,6 +250,10 @@ impl Collection {
 /// exactamente `true`. Desde F2c-1 el vocabulario se abre con los **seis
 /// operadores de cadena** de Coraza, que guardan su patrón como un dato (no como
 /// un regex compilado) y comparan el valor **ya transformado** por la pipeline.
+/// Desde F2c-2 el vocabulario se abre además con **`@pm`** —Aho-Corasick, lista
+/// de patrones separados por espacios, insensible a mayúsculas ASCII, autómata
+/// construido una sola vez al compilar la condición— y **`@ipMatch`** —lista de
+/// direcciones y rangos CIDR separados por comas—.
 #[derive(Debug, Clone)]
 pub enum Operator {
     /// Compara el valor transformado con un regex.
@@ -289,6 +295,23 @@ pub enum Operator {
     /// evidencia sigue el **contrato común**: solo cuando la condición casa
     /// **y** su pipeline no está vacía, con el valor transformado.
     UnconditionalMatch,
+    /// El valor transformado **contiene** alguno de los patrones de la lista,
+    /// **sin distinguir mayúsculas** (ASCII), con un autómata de Aho-Corasick.
+    ///
+    /// Los patrones se guardan **junto al autómata** porque el autómata **no los
+    /// expone**: es la única forma de que [`Operator::pattern`] pueda devolver el
+    /// patrón canónico. El autómata se construye **una sola vez**, al compilar la
+    /// condición, nunca por petición.
+    Pm {
+        /// Los patrones de la lista, ya partidos por espacios en blanco y sin
+        /// elementos vacíos.
+        patterns: Vec<String>,
+        /// El autómata, insensible a mayúsculas ASCII.
+        matcher: AhoCorasick,
+    },
+    /// El valor transformado, interpretado como **dirección IP**, **pertenece** a
+    /// alguna de las redes de la lista (IPv4 o IPv6, con o sin máscara).
+    IpMatch(Vec<IpNetwork>),
 }
 
 impl Operator {
@@ -296,7 +319,8 @@ impl Operator {
     /// `operator` de `rule_conditions` y se serializa en la API: `@rx` para
     /// [`Operator::Rx`], `@truthy` para [`Operator::Truthy`] y la grafía de
     /// Coraza para los seis operadores de cadena —`@contains`, `@streq`,
-    /// `@beginsWith`, `@endsWith`, `@within` y `@unconditionalMatch`—.
+    /// `@beginsWith`, `@endsWith`, `@within` y `@unconditionalMatch`—, más `@pm`
+    /// para [`Operator::Pm`] y `@ipMatch` para [`Operator::IpMatch`].
     ///
     /// Es la representación que la escritura guarda y la lectura reconoce, de
     /// modo que el round-trip de la condición es estable.
@@ -311,6 +335,8 @@ impl Operator {
             Self::EndsWith(_) => "@endsWith",
             Self::Within(_) => "@within",
             Self::UnconditionalMatch => "@unconditionalMatch",
+            Self::Pm { .. } => "@pm",
+            Self::IpMatch(_) => "@ipMatch",
         }
     }
 
@@ -326,6 +352,11 @@ impl Operator {
     /// - [`Operator::Within`] → **construido**: los elementos de la lista **ya
     ///   recortados** de espacios, unidos por coma **sin espacios**
     ///   (`"GET, POST"` → `"GET,POST"`);
+    /// - [`Operator::Pm`] → **construido**: los patrones unidos por **un**
+    ///   espacio (`curl  wget   nikto` → `curl wget nikto`);
+    /// - [`Operator::IpMatch`] → **construido**: las redes en notación CIDR unidas
+    ///   por coma **sin** espacios, con la máscara completa que añade `ipnetwork`
+    ///   (`"10.0.0.0/8, 192.168.1.100"` → `"10.0.0.0/8,192.168.1.100/32"`);
     /// - [`Operator::Truthy`] y [`Operator::UnconditionalMatch`] → la cadena
     ///   vacía: ninguno de los dos lleva patrón.
     ///
@@ -351,6 +382,21 @@ impl Operator {
                     .join(","),
             ),
             Self::Truthy | Self::UnconditionalMatch => Cow::Borrowed(""),
+            // `@pm` guarda sus patrones ya partidos: la forma canónica los une por
+            // **un** espacio, de modo que `curl  wget   nikto` y `curl wget nikto`
+            // se persisten ambos como `curl wget nikto`.
+            Self::Pm { patterns, .. } => Cow::Owned(patterns.join(" ")),
+            // `@ipMatch` guarda sus redes ya normalizadas —`ipnetwork` añade la
+            // máscara completa al parsear—: la forma canónica las une por coma
+            // **sin espacios**, de modo que `"10.0.0.0/8, 192.168.1.100"` se
+            // persiste como `"10.0.0.0/8,192.168.1.100/32"`.
+            Self::IpMatch(networks) => Cow::Owned(
+                networks
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            ),
         }
     }
 }
@@ -622,7 +668,9 @@ mod tests {
             | Operator::BeginsWith(_)
             | Operator::EndsWith(_)
             | Operator::Within(_)
-            | Operator::UnconditionalMatch => {
+            | Operator::UnconditionalMatch
+            | Operator::Pm { .. }
+            | Operator::IpMatch(_) => {
                 unreachable!("el sujeto de este test es `Operator::Rx`")
             },
         }
@@ -1279,11 +1327,65 @@ mod tests {
             for condition in project(&rule, &pipeline) {
                 assert!(
                     matches!(condition.operator, Operator::Rx(_) | Operator::Truthy),
-                    "«{}»: el modo simple solo puede proyectar `@rx` o `@truthy`, no «{}»",
+                    "«{}»: el modo simple solo puede proyectar `@rx` o `@truthy` —nunca \
+                     `@pm`, `@ipMatch` ni un operador de cadena—, no «{}»",
                     template.name,
                     condition.operator.name()
                 );
             }
         }
+    }
+
+    // ── F2c-2: vocabulario y patrón canónico de `@pm` y `@ipMatch` ──
+
+    /// 1.1.1 `@pm` y `@ipMatch` exponen su nombre canónico de Coraza.
+    #[test]
+    fn test_pm_and_ipmatch_names() {
+        let pm = Operator::Pm {
+            patterns: vec!["curl".to_string(), "wget".to_string()],
+            matcher: AhoCorasick::new(["curl", "wget"]).expect("autómata de `@pm`"),
+        };
+        let ip_match = Operator::IpMatch(vec![
+            "10.0.0.0/8".parse::<IpNetwork>().expect("red v4"),
+            "2001:db8::/32".parse::<IpNetwork>().expect("red v6"),
+        ]);
+
+        assert_eq!(pm.name(), "@pm", "el nombre canónico de `@pm`");
+        assert_eq!(
+            ip_match.name(),
+            "@ipMatch",
+            "el nombre canónico de `@ipMatch`"
+        );
+    }
+
+    /// 1.1.1 el patrón canónico de `@pm` une sus patrones por **un** espacio.
+    #[test]
+    fn test_pm_canonical_pattern_joins_by_one_space() {
+        let pm = Operator::Pm {
+            patterns: vec!["curl".to_string(), "wget".to_string(), "nikto".to_string()],
+            matcher: AhoCorasick::new(["curl", "wget", "nikto"]).expect("autómata de `@pm`"),
+        };
+
+        assert_eq!(
+            &*pm.pattern(),
+            "curl wget nikto",
+            "el patrón canónico de `@pm` es la lista unida por un espacio"
+        );
+    }
+
+    /// 1.1.1 el patrón canónico de `@ipMatch` une sus redes por coma **sin**
+    /// espacios y con la máscara completa.
+    #[test]
+    fn test_ipmatch_canonical_pattern_joins_by_comma_with_full_mask() {
+        let ip_match = Operator::IpMatch(vec![
+            "10.0.0.0/8".parse::<IpNetwork>().expect("red"),
+            "192.168.1.100".parse::<IpNetwork>().expect("host"),
+        ]);
+
+        assert_eq!(
+            &*ip_match.pattern(),
+            "10.0.0.0/8,192.168.1.100/32",
+            "el patrón canónico de `@ipMatch` es la lista unida por coma sin espacios"
+        );
     }
 }
