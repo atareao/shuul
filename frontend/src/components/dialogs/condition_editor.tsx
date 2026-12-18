@@ -11,6 +11,7 @@ import {
   ADVANCED_NOTE_KEY,
   LABEL_WIDTH,
   operatorRequiresPattern,
+  validatePatternForOperator,
 } from "./condition_editor_model";
 
 const { Text } = Typography;
@@ -130,9 +131,10 @@ export default function ConditionEditor({
           )}
           {/*
             El patrón se oculta cuando el operador no lo exige
-            (`@unconditionalMatch`): su contrato es el patrón vacío y dejar el
-            anterior en la fila produciría un `400` al guardar. El borrador lo
-            conserva para que volver a otro operador lo recupere.
+            (`@unconditionalMatch`, `@validateUrlEncoding`, `@validateUtf8Encoding`):
+            su contrato es el patrón vacío y dejar el anterior en la fila produciría
+            un `400` al guardar. El borrador lo conserva para que volver a otro
+            operador lo recupere.
           */}
           {!isTor && operatorRequiresPattern(row.operator) && (
             <Flex align="start" gap="small">
@@ -153,7 +155,7 @@ export default function ConditionEditor({
                 />
                 {invalidPatternUids.includes(row.uid) && (
                   <Text type="danger" role="alert">
-                    {t("This pattern is required")}
+                    {validatePatternForOperator(row.operator, row.pattern) ?? t("This pattern is required")}
                   </Text>
                 )}
               </Flex>

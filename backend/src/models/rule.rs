@@ -262,6 +262,7 @@ impl CacheRule {
     /// [`TransformationPipeline::apply`] devuelve
     /// [`std::borrow::Cow::Borrowed`] y `evidence` no se toca: el matcheo queda
     /// byte a byte como estaba.
+    #[allow(clippy::too_many_lines)]
     fn condition_matches(
         &self,
         condition: &Condition,
@@ -352,10 +353,126 @@ impl CacheRule {
             // **presente**; la colección ausente se resolvió antes (fail-open,
             // D2).
             Operator::UnconditionalMatch => true,
-            // `@truthy` solo es válido para `is_tor`, que se resolvió arriba: una
-            // combinación incoherente (operador booleano sobre una colección de
-            // texto) no casa. La lectura ya descarta esas filas.
-            Operator::Truthy => false,
+            // `-- @truthy`: solo es válido para `is_tor` (validado arriba);
+            // cualquier operador booleano sobre colección de texto es incoherente
+            // y no casa. La lectura ya descarta esas filas.
+            //
+            // `-- @validateUtf8Encoding`: nunca casa en texto porque `String`
+            // garantiza codificación UTF-8 por diseño (limitación D3).
+            Operator::Truthy | Operator::ValidateUtf8Encoding => false,
+            // ── F2c-3: comparadores numéricos ──
+            // Parseo estricto i64 del valor transformado (recortado).
+            // Si el valor no es un entero válido → no casa + debug! (fail-safe,
+            // coherente con @ipMatch y el resto del motor).
+            Operator::Gt(threshold) => transformed.trim().parse::<i64>().map_or_else(
+                |_| {
+                    debug!(
+                        field = condition.collection.field_name(),
+                        key = ?condition.key,
+                        value = %transformed,
+                        rule_id = self.rule.id,
+                        rule_name = %self.rule.name,
+                        "condición no cumplida: el valor no es un entero válido para @gt"
+                    );
+                    false
+                },
+                |val| val > *threshold,
+            ),
+            Operator::Ge(threshold) => transformed.trim().parse::<i64>().map_or_else(
+                |_| {
+                    debug!(
+                        field = condition.collection.field_name(),
+                        key = ?condition.key,
+                        value = %transformed,
+                        rule_id = self.rule.id,
+                        rule_name = %self.rule.name,
+                        "condición no cumplida: el valor no es un entero válido para @ge"
+                    );
+                    false
+                },
+                |val| val >= *threshold,
+            ),
+            Operator::Lt(threshold) => transformed.trim().parse::<i64>().map_or_else(
+                |_| {
+                    debug!(
+                        field = condition.collection.field_name(),
+                        key = ?condition.key,
+                        value = %transformed,
+                        rule_id = self.rule.id,
+                        rule_name = %self.rule.name,
+                        "condición no cumplida: el valor no es un entero válido para @lt"
+                    );
+                    false
+                },
+                |val| val < *threshold,
+            ),
+            Operator::Le(threshold) => transformed.trim().parse::<i64>().map_or_else(
+                |_| {
+                    debug!(
+                        field = condition.collection.field_name(),
+                        key = ?condition.key,
+                        value = %transformed,
+                        rule_id = self.rule.id,
+                        rule_name = %self.rule.name,
+                        "condición no cumplida: el valor no es un entero válido para @le"
+                    );
+                    false
+                },
+                |val| val <= *threshold,
+            ),
+            Operator::Eq(threshold) => transformed.trim().parse::<i64>().map_or_else(
+                |_| {
+                    debug!(
+                        field = condition.collection.field_name(),
+                        key = ?condition.key,
+                        value = %transformed,
+                        rule_id = self.rule.id,
+                        rule_name = %self.rule.name,
+                        "condición no cumplida: el valor no es un entero válido para @eq"
+                    );
+                    false
+                },
+                |val| val == *threshold,
+            ),
+            // ── F2c-3: validadores de formato ──
+            Operator::ValidateByteRange(ranges) => {
+                let bytes = transformed.as_bytes();
+                let mut any_outside = false;
+                for byte in bytes {
+                    let in_range = ranges
+                        .iter()
+                        .any(|(min, max)| *byte >= *min && *byte <= *max);
+                    if !in_range {
+                        any_outside = true;
+                        break;
+                    }
+                }
+                any_outside
+            },
+            Operator::ValidateUrlEncoding => {
+                let bytes = transformed.as_bytes();
+                let mut malformed = false;
+                let mut i = 0;
+                while i < bytes.len() {
+                    if bytes[i] == b'%' {
+                        if i + 2 >= bytes.len() {
+                            malformed = true;
+                            break;
+                        }
+                        let c1 = bytes[i + 1];
+                        let c2 = bytes[i + 2];
+                        let is_hex = |c: u8| c.is_ascii_hexdigit();
+                        if !is_hex(c1) || !is_hex(c2) {
+                            malformed = true;
+                            break;
+                        }
+                        i += 3;
+                    } else {
+                        i += 1;
+                    }
+                }
+                malformed
+            },
             // `@pm`: casa si el valor transformado **contiene alguno** de los
             // patrones. El autómata ya se construyó —insensible a mayúsculas
             // ASCII— al compilar la condición: aquí no se compila ni se parte
@@ -713,6 +830,58 @@ fn operator_from_row(
                 None
             },
         },
+        // ── F2c-3: comparadores numéricos ──
+        (_, "@gt" | "@ge" | "@lt" | "@le" | "@eq") => {
+            match numeric_operator_from_pattern(operator_name, pattern, collection) {
+                Ok(operator) => Some(operator),
+                Err(error) => {
+                    warn!(
+                        rule_id,
+                        collection = %collection_name,
+                        operator = %operator_name,
+                        "condición descartada: {error}"
+                    );
+                    None
+                },
+            }
+        },
+        // ── F2c-3: validadores de formato ──
+        (_, "@validateByteRange") => match validate_byte_range_from_pattern(collection, pattern) {
+            Ok(operator) => Some(operator),
+            Err(error) => {
+                warn!(
+                    rule_id,
+                    collection = %collection_name,
+                    operator = "@validateByteRange",
+                    "condición descartada: {error}"
+                );
+                None
+            },
+        },
+        (_, "@validateUrlEncoding") => {
+            if !pattern.is_empty() {
+                warn!(
+                    rule_id,
+                    collection = %collection_name,
+                    operator = "@validateUrlEncoding",
+                    "condición descartada: el operador «@validateUrlEncoding» exige patrón vacío"
+                );
+                return None;
+            }
+            Some(Operator::ValidateUrlEncoding)
+        },
+        (_, "@validateUtf8Encoding") => {
+            if !pattern.is_empty() {
+                warn!(
+                    rule_id,
+                    collection = %collection_name,
+                    operator = "@validateUtf8Encoding",
+                    "condición descartada: el operador «@validateUtf8Encoding» exige patrón vacío"
+                );
+                return None;
+            }
+            Some(Operator::ValidateUtf8Encoding)
+        },
         (_, other) => {
             warn!(
                 rule_id,
@@ -836,6 +1005,102 @@ impl ConditionInput {
 ///
 /// Devuelve [`AppError::InvalidInput`] —que la API traduce a `400 Bad Request`—
 /// cuando la combinación de operador, colección y patrón no es válida.
+/// Constructor de operador `@validateByteRange` desde patrón crudo."""
+fn validate_byte_range_from_pattern(
+    collection: Collection,
+    pattern: &str,
+) -> Result<Operator, AppError> {
+    let trimmed = pattern.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput(format!(
+            "el operador «@validateByteRange» de la condición «{}» exige al menos un byte o rango",
+            collection.field_name()
+        )));
+    }
+    let mut ranges = Vec::new();
+    for token in trimmed.split(',') {
+        let token = token.trim();
+        if token.is_empty() {
+            return Err(AppError::InvalidInput(format!(
+                "token vacío en «@validateByteRange» de la condición «{}»",
+                collection.field_name()
+            )));
+        }
+        let (min, max) = if let Some((min_str, max_str)) = token.split_once('-') {
+            let min = min_str.trim().parse::<u8>().map_err(|_| {
+                AppError::InvalidInput(format!(
+                    "el valor «{min_str}» en el token «{token}» de «@validateByteRange» en la condición «{}» no es un byte válido (0-255)",
+                    collection.field_name()
+                ))
+            })?;
+            let max = max_str.trim().parse::<u8>().map_err(|_| {
+                AppError::InvalidInput(format!(
+                    "el valor «{max_str}» en el token «{token}» de «@validateByteRange» en la condición «{}» no es un byte válido (0-255)",
+                    collection.field_name()
+                ))
+            })?;
+            if min > max {
+                return Err(AppError::InvalidInput(format!(
+                    "el rango «{min}-{max}» en «@validateByteRange» de la condición «{}» tiene min > max",
+                    collection.field_name()
+                )));
+            }
+            (min, max)
+        } else {
+            let byte = token.parse::<u8>().map_err(|_| {
+                AppError::InvalidInput(format!(
+                    "el token «{token}» en «@validateByteRange» de la condición «{}» no es un byte válido (0-255) ni un rango min-max",
+                    collection.field_name()
+                ))
+            })?;
+            (byte, byte)
+        };
+        ranges.push((min, max));
+    }
+    Ok(Operator::ValidateByteRange(ranges))
+}
+
+/// Parseo estricto de un patrón entero para comparadores numéricos.
+/// Espacios recortados, signo opcional, solo dígitos, sin overflow i64.
+fn parse_comparator_pattern(
+    collection: Collection,
+    pattern: &str,
+    operator_name: &str,
+) -> Result<i64, AppError> {
+    let trimmed = pattern.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput(format!(
+            "el operador «{operator_name}» de la condición «{}» exige un patrón entero",
+            collection.field_name()
+        )));
+    }
+    trimmed.parse::<i64>().map_err(|_| {
+        AppError::InvalidInput(format!(
+            "el patrón «{trimmed}» de «{operator_name}» en la condición «{}» no es un entero válido",
+            collection.field_name()
+        ))
+    })
+}
+
+/// Mapea un nombre de operador numérico (@gt/@ge/@lt/@le/@eq) y un patrón
+/// ya parseado a i64 al correspondiente `Operator`. Evita la duplicación de
+/// la rama `match operator_name` entre `resolve_operator` y
+/// `operator_from_row`.
+fn numeric_operator_from_pattern(
+    operator_name: &str,
+    pattern: &str,
+    collection: Collection,
+) -> Result<Operator, AppError> {
+    let value = parse_comparator_pattern(collection, pattern, operator_name)?;
+    Ok(match operator_name {
+        "@gt" => Operator::Gt(value),
+        "@ge" => Operator::Ge(value),
+        "@lt" => Operator::Lt(value),
+        "@le" => Operator::Le(value),
+        _ => Operator::Eq(value),
+    })
+}
+
 fn resolve_operator(
     collection: Collection,
     operator: Option<&str>,
@@ -920,6 +1185,31 @@ fn resolve_operator(
         },
         (_, Some("@pm")) => pm_from_pattern(collection, pattern),
         (_, Some("@ipMatch")) => ip_match_from_pattern(collection, pattern),
+        // ── F2c-3: comparadores numéricos ──
+        (_, Some("@gt")) => numeric_operator_from_pattern("@gt", pattern, collection),
+        (_, Some("@ge")) => numeric_operator_from_pattern("@ge", pattern, collection),
+        (_, Some("@lt")) => numeric_operator_from_pattern("@lt", pattern, collection),
+        (_, Some("@le")) => numeric_operator_from_pattern("@le", pattern, collection),
+        (_, Some("@eq")) => numeric_operator_from_pattern("@eq", pattern, collection),
+        (_, Some("@validateByteRange")) => validate_byte_range_from_pattern(collection, pattern),
+        (_, Some("@validateUrlEncoding")) => {
+            if !pattern.is_empty() {
+                return Err(AppError::InvalidInput(format!(
+                    "el operador «@validateUrlEncoding» de la condición «{}» no admite patrón",
+                    collection.field_name()
+                )));
+            }
+            Ok(Operator::ValidateUrlEncoding)
+        },
+        (_, Some("@validateUtf8Encoding")) => {
+            if !pattern.is_empty() {
+                return Err(AppError::InvalidInput(format!(
+                    "el operador «@validateUtf8Encoding» de la condición «{}» no admite patrón",
+                    collection.field_name()
+                )));
+            }
+            Ok(Operator::ValidateUtf8Encoding)
+        },
         (_, Some(other)) => Err(AppError::InvalidInput(format!(
             "operador no admitido: «{other}»"
         ))),
@@ -2864,6 +3154,48 @@ mod tests {
         )
     }
 
+    // ── F2c-3: helpers para los 8 nuevos operadores ──
+
+    /// Helper para crear un operador `@gt` con el umbral indicado.
+    fn gt_operator(threshold: i64) -> Operator {
+        Operator::Gt(threshold)
+    }
+
+    /// Helper para crear un operador `@ge` con el umbral indicado.
+    fn ge_operator(threshold: i64) -> Operator {
+        Operator::Ge(threshold)
+    }
+
+    /// Helper para crear un operador `@lt` con el umbral indicado.
+    fn lt_operator(threshold: i64) -> Operator {
+        Operator::Lt(threshold)
+    }
+
+    /// Helper para crear un operador `@le` con el umbral indicado.
+    fn le_operator(threshold: i64) -> Operator {
+        Operator::Le(threshold)
+    }
+
+    /// Helper para crear un operador `@eq` con el umbral indicado.
+    fn eq_operator(threshold: i64) -> Operator {
+        Operator::Eq(threshold)
+    }
+
+    /// Helper para crear un operador `@validateByteRange` con los rangos indicados.
+    fn validate_byte_range_operator(ranges: Vec<(u8, u8)>) -> Operator {
+        Operator::ValidateByteRange(ranges)
+    }
+
+    /// Helper para crear un operador `@validateUrlEncoding`.
+    fn validate_url_encoding_operator() -> Operator {
+        Operator::ValidateUrlEncoding
+    }
+
+    /// Helper para crear un operador `@validateUtf8Encoding`.
+    fn validate_utf8_encoding_operator() -> Operator {
+        Operator::ValidateUtf8Encoding
+    }
+
     /// 1.2 semántica de `@contains`.
     #[test]
     fn test_contains_operator_matches_and_is_case_sensitive() {
@@ -3645,6 +3977,188 @@ mod tests {
         );
     }
 
+    // ── F2c-3: tests de `operator_from_row` para los 8 nuevos operadores ──
+
+    /// 1.3 `operator_from_row` acepta los 8 operadores nuevos con su patrón canónico.
+    #[test]
+    fn test_operator_from_row_accepts_the_8_new_operators() {
+        let cases: [(Collection, &str, &str, &str); 8] = [
+            (Collection::Method, "method", "@gt", "100"),
+            (Collection::Method, "method", "@ge", "100"),
+            (Collection::Method, "method", "@lt", "100"),
+            (Collection::Method, "method", "@le", "100"),
+            (Collection::Method, "method", "@eq", "100"),
+            (
+                Collection::Method,
+                "method",
+                "@validateByteRange",
+                "10,13,32-126",
+            ),
+            (Collection::Query, "query", "@validateUrlEncoding", ""),
+            (Collection::Query, "query", "@validateUtf8Encoding", ""),
+        ];
+
+        for (collection, name, operator_name, pattern) in cases {
+            let operator =
+                operator_from_row(7, collection, name, operator_name, pattern, false, false)
+                    .unwrap_or_else(|| {
+                        panic!("«{operator_name}» sobre «{name}» debe reconstruirse")
+                    });
+            assert_eq!(
+                operator.name(),
+                operator_name,
+                "el operador reconstruido debe ser «{operator_name}»"
+            );
+            assert_eq!(
+                &*operator.pattern(),
+                pattern,
+                "el patrón reconstruido de «{operator_name}» debe ser el canónico"
+            );
+        }
+    }
+
+    /// 1.3 Un comparador con patrón no numérico se descarta.
+    #[test]
+    fn test_operator_from_row_discards_comparator_with_non_numeric_pattern() {
+        for operator in ["@gt", "@ge", "@lt", "@le", "@eq"] {
+            let discarded = operator_from_row(
+                7,
+                Collection::Method,
+                "method",
+                operator,
+                "abc",
+                false,
+                false,
+            );
+            assert!(
+                discarded.is_none(),
+                "«{operator}» con patrón no numérico debe descartarse"
+            );
+        }
+    }
+
+    /// 1.3 `@validateByteRange` con token mal formado se descarta.
+    #[test]
+    fn test_operator_from_row_discards_validate_byte_range_with_malformed_token() {
+        for pattern in ["10,300-400", "10,,13", "10-", "-10", "abc", "256"] {
+            let discarded = operator_from_row(
+                7,
+                Collection::Method,
+                "method",
+                "@validateByteRange",
+                pattern,
+                false,
+                false,
+            );
+            assert!(
+                discarded.is_none(),
+                "`@validateByteRange` con token mal formado «{pattern}» debe descartarse"
+            );
+        }
+    }
+
+    /// 1.3 Validador de codificación con patrón no vacío se descarta.
+    #[test]
+    fn test_operator_from_row_discards_encoding_validator_with_non_empty_pattern() {
+        for operator in ["@validateUrlEncoding", "@validateUtf8Encoding"] {
+            let discarded =
+                operator_from_row(7, Collection::Query, "query", operator, "x", false, false);
+            assert!(
+                discarded.is_none(),
+                "«{operator}» con patrón no vacío debe descartarse"
+            );
+        }
+    }
+
+    /// 1.3 Cualquiera de los 8 operadores sobre `is_tor` se descarta.
+    #[test]
+    fn test_operator_from_row_discards_new_operators_on_is_tor() {
+        let operators = [
+            ("@gt", "100"),
+            ("@ge", "100"),
+            ("@lt", "100"),
+            ("@le", "100"),
+            ("@eq", "100"),
+            ("@validateByteRange", "32-126"),
+            ("@validateUrlEncoding", ""),
+            ("@validateUtf8Encoding", ""),
+        ];
+        for (operator, pattern) in operators {
+            let discarded = operator_from_row(
+                7,
+                Collection::IsTor,
+                "is_tor",
+                operator,
+                pattern,
+                false,
+                false,
+            );
+            assert!(
+                discarded.is_none(),
+                "«{operator}» sobre `is_tor` debe descartarse"
+            );
+        }
+    }
+
+    /// 1.3 El descarte de los 8 operadores nuevos emite diagnóstico `warn!`.
+    #[test]
+    #[serial]
+    fn test_operator_from_row_new_operators_discard_emits_warn_diagnostic() {
+        let log = capture_debug(|| {
+            // Comparador con patrón no numérico
+            let cmp_discarded =
+                operator_from_row(7, Collection::Method, "method", "@gt", "abc", false, false);
+            assert!(cmp_discarded.is_none());
+
+            // `@validateByteRange` con token mal formado
+            let vbr_discarded = operator_from_row(
+                7,
+                Collection::Method,
+                "method",
+                "@validateByteRange",
+                "10,300-400",
+                false,
+                false,
+            );
+            assert!(vbr_discarded.is_none());
+
+            // Validador de codificación con patrón no vacío
+            let enc_discarded = operator_from_row(
+                7,
+                Collection::Query,
+                "query",
+                "@validateUrlEncoding",
+                "x",
+                false,
+                false,
+            );
+            assert!(enc_discarded.is_none());
+
+            // Comparador sobre `is_tor`
+            let tor_discarded =
+                operator_from_row(7, Collection::IsTor, "is_tor", "@gt", "100", false, false);
+            assert!(tor_discarded.is_none());
+        });
+
+        // Verificar que los diagnósticos nombran la colección y el operador
+        assert!(
+            log.contains("method") && log.contains("@gt"),
+            "el diagnóstico del comparador debe nombrar la colección y el operador; log: {log:?}"
+        );
+        assert!(
+            log.contains("method") && log.contains("@validateByteRange"),
+            "el diagnóstico de `@validateByteRange` debe nombrar la colección y el operador; log: {log:?}"
+        );
+        assert!(
+            log.contains("query") && log.contains("@validateUrlEncoding"),
+            "el diagnóstico de `@validateUrlEncoding` debe nombrar la colección y el operador; log: {log:?}"
+        );
+        assert!(
+            log.contains("is_tor") && log.contains("@gt"),
+            "el diagnóstico del comparador sobre `is_tor` debe nombrar la colección y el operador; log: {log:?}"
+        );
+    }
+
     /// Escenario (rule-matching/spec): «`@endsWith` casa por el final y no por el
     /// principio» sobre una colección **derivada**.
     ///
@@ -3682,6 +4196,444 @@ mod tests {
         assert!(
             by_extension.matches(&make_request_with(|q| q.extension = Some("exe".to_string()))),
             "un operador de cadena debe funcionar sobre `request_extension`"
+        );
+    }
+
+    // ── F2c-3: operadores de comparación numérica y validadores de formato ──
+
+    /// 1.1 `@gt` casa cuando el valor parseado es estrictamente mayor que el patrón.
+    #[test]
+    fn test_gt_operator_matches_when_value_greater_than_threshold() {
+        let rule = make_rule_with_conditions(vec![string_condition(
+            Collection::Method,
+            None,
+            "",
+            gt_operator(100),
+        )]);
+
+        assert!(
+            rule.matches(&make_request_with(|q| q.method = Some("101".to_string()))),
+            "`@gt 100` debe casar con valor 101"
+        );
+        assert!(
+            !rule.matches(&make_request_with(|q| q.method = Some("100".to_string()))),
+            "`@gt 100` NO debe casar con valor 100 (igualdad)"
+        );
+        assert!(
+            !rule.matches(&make_request_with(|q| q.method = Some("99".to_string()))),
+            "`@gt 100` NO debe casar con valor 99"
+        );
+    }
+
+    /// 1.1 `@ge` casa cuando el valor parseado es mayor o igual que el patrón.
+    #[test]
+    fn test_ge_operator_matches_when_value_greater_or_equal_than_threshold() {
+        let rule = make_rule_with_conditions(vec![string_condition(
+            Collection::Method,
+            None,
+            "",
+            ge_operator(10),
+        )]);
+
+        assert!(
+            rule.matches(&make_request_with(|q| q.method = Some("11".to_string()))),
+            "`@ge 10` debe casar con valor 11"
+        );
+        assert!(
+            rule.matches(&make_request_with(|q| q.method = Some("10".to_string()))),
+            "`@ge 10` debe casar con valor 10 (igualdad incluida)"
+        );
+        assert!(
+            !rule.matches(&make_request_with(|q| q.method = Some("9".to_string()))),
+            "`@ge 10` NO debe casar con valor 9"
+        );
+    }
+
+    /// 1.1 `@lt` casa cuando el valor parseado es estrictamente menor que el patrón.
+    #[test]
+    fn test_lt_operator_matches_when_value_less_than_threshold() {
+        let rule = make_rule_with_conditions(vec![string_condition(
+            Collection::Method,
+            None,
+            "",
+            lt_operator(100),
+        )]);
+
+        assert!(
+            rule.matches(&make_request_with(|q| q.method = Some("99".to_string()))),
+            "`@lt 100` debe casar con valor 99"
+        );
+        assert!(
+            !rule.matches(&make_request_with(|q| q.method = Some("100".to_string()))),
+            "`@lt 100` NO debe casar con valor 100 (igualdad)"
+        );
+        assert!(
+            !rule.matches(&make_request_with(|q| q.method = Some("101".to_string()))),
+            "`@lt 100` NO debe casar con valor 101"
+        );
+    }
+
+    /// 1.1 `@le` casa cuando el valor parseado es menor o igual que el patrón.
+    #[test]
+    fn test_le_operator_matches_when_value_less_or_equal_than_threshold() {
+        let rule = make_rule_with_conditions(vec![string_condition(
+            Collection::Method,
+            None,
+            "",
+            le_operator(10),
+        )]);
+
+        assert!(
+            rule.matches(&make_request_with(|q| q.method = Some("9".to_string()))),
+            "`@le 10` debe casar con valor 9"
+        );
+        assert!(
+            rule.matches(&make_request_with(|q| q.method = Some("10".to_string()))),
+            "`@le 10` debe casar con valor 10 (igualdad incluida)"
+        );
+        assert!(
+            !rule.matches(&make_request_with(|q| q.method = Some("11".to_string()))),
+            "`@le 10` NO debe casar con valor 11"
+        );
+    }
+
+    /// 1.1 `@eq` compara como número (010 == 10) y convive con `@streq` (cadena: 010 ≠ 10).
+    #[test]
+    fn test_eq_operator_compares_numerically_and_differs_from_streq() {
+        let eq_rule = make_rule_with_conditions(vec![string_condition(
+            Collection::Method,
+            None,
+            "",
+            eq_operator(10),
+        )]);
+        let streq_rule = make_rule_with_conditions(vec![string_condition(
+            Collection::Method,
+            None,
+            "",
+            Operator::Streq("10".to_string()),
+        )]);
+
+        // Valor con ceros a la izquierda: @eq casa (numérico), @streq NO casa (cadena)
+        assert!(
+            eq_rule.matches(&make_request_with(|q| q.method = Some("010".to_string()))),
+            "`@eq 10` debe casar con «010» (comparación numérica)"
+        );
+        assert!(
+            !streq_rule.matches(&make_request_with(|q| q.method = Some("010".to_string()))),
+            "`@streq 10` NO debe casar con «010» (comparación de cadena)"
+        );
+
+        // Valor sin ceros: ambos casan
+        assert!(
+            eq_rule.matches(&make_request_with(|q| q.method = Some("10".to_string()))),
+            "`@eq 10` debe casar con «10»"
+        );
+        assert!(
+            streq_rule.matches(&make_request_with(|q| q.method = Some("10".to_string()))),
+            "`@streq 10` debe casar con «10»"
+        );
+
+        // Valor distinto numéricamente: @eq no casa
+        assert!(
+            !eq_rule.matches(&make_request_with(|q| q.method = Some("9".to_string()))),
+            "`@eq 10` NO debe casar con «9»"
+        );
+    }
+
+    /// 1.1 Un valor no numérico no casa con ningún comparador y emite `debug!`.
+    #[test]
+    #[serial]
+    fn test_non_numeric_value_does_not_match_any_comparator_and_emits_debug() {
+        let comparators: [(&str, Operator); 5] = [
+            ("@gt", gt_operator(100)),
+            ("@ge", ge_operator(100)),
+            ("@lt", lt_operator(100)),
+            ("@le", le_operator(100)),
+            ("@eq", eq_operator(100)),
+        ];
+
+        let non_numeric_values = ["abc", "10.5", "12abc", "not-a-number"];
+
+        for (op_name, operator) in comparators {
+            for value in non_numeric_values {
+                let rule = make_rule_with_conditions(vec![string_condition(
+                    Collection::Method,
+                    None,
+                    "",
+                    operator.clone(),
+                )]);
+
+                let log = capture_debug(|| {
+                    let matched =
+                        rule.matches(&make_request_with(|q| q.method = Some(value.to_string())));
+                    assert!(
+                        !matched,
+                        "`{op_name}` no debe casar con valor no numérico «{value}»"
+                    );
+                });
+
+                assert!(
+                    log.contains("method") && log.contains(op_name),
+                    "`{op_name}` con valor «{value}» debe emitir debug! nombrando colección y operador; log: {log:?}"
+                );
+            }
+        }
+    }
+
+    /// 1.1 La comparación es entera, no lexicográfica (10 > 9, no "10" < "9").
+    #[test]
+    fn test_comparator_is_numeric_not_lexicographic() {
+        let rule = make_rule_with_conditions(vec![string_condition(
+            Collection::Method,
+            None,
+            "",
+            gt_operator(9),
+        )]);
+
+        assert!(
+            rule.matches(&make_request_with(|q| q.method = Some("10".to_string()))),
+            "`@gt 9` debe casar con 10 (comparación entera: 10 > 9)"
+        );
+        // Si fuera lexicográfico, "10" < "9" y no casaría
+    }
+
+    /// 1.1 Evidencia: un comparador con pipeline no vacía anota el valor transformado.
+    #[test]
+    fn test_comparator_evidence_with_non_empty_pipeline() {
+        let pipeline = "lowercase";
+        let rule = make_rule_with_conditions(vec![string_condition(
+            Collection::Method,
+            None,
+            pipeline,
+            gt_operator(5),
+        )]);
+
+        let request = make_request_with(|q| q.method = Some("10".to_string()));
+        let outcome = rule.evaluate(&request);
+
+        assert!(outcome.matched, "la regla debe casar");
+        let evidence = outcome
+            .evidence
+            .expect("con pipeline no vacía debe haber evidencia");
+        assert_eq!(
+            evidence.get("method"),
+            Some(&"10".to_string()),
+            "la evidencia debe anotar el valor transformado bajo la clave de la colección"
+        );
+    }
+
+    /// 1.1 Evidencia: un comparador con pipeline vacía NO anota evidencia.
+    #[test]
+    fn test_comparator_no_evidence_with_empty_pipeline() {
+        let rule = make_rule_with_conditions(vec![string_condition(
+            Collection::Method,
+            None,
+            "",
+            gt_operator(5),
+        )]);
+
+        let request = make_request_with(|q| q.method = Some("10".to_string()));
+        let outcome = rule.evaluate(&request);
+
+        assert!(outcome.matched, "la regla debe casar");
+        assert!(
+            outcome.evidence.is_none(),
+            "con pipeline vacía NO debe anotarse evidencia"
+        );
+    }
+
+    /// 1.1 Colección ausente: comparador es neutral (fail-open).
+    #[test]
+    fn test_comparator_absent_collection_is_neutral() {
+        let rule = make_rule_with_conditions(vec![string_condition(
+            Collection::UserAgent,
+            None,
+            "",
+            gt_operator(100),
+        )]);
+
+        let request = make_request_with(|q| q.user_agent = None);
+        let outcome = rule.evaluate(&request);
+
+        assert!(
+            !outcome.matched,
+            "colección ausente no casa (neutral, fail-open)"
+        );
+    }
+
+    /// 1.1 `@validateByteRange` casa si algún byte está fuera de los rangos permitidos.
+    #[test]
+    fn test_validate_byte_range_matches_when_byte_outside_allowed_ranges() {
+        let rule = make_rule_with_conditions(vec![string_condition(
+            Collection::Method,
+            None,
+            "",
+            validate_byte_range_operator(vec![(32, 126)]),
+        )]);
+
+        // Byte de control (0x0A = LF) fuera de 32-126
+        let request_with_control =
+            make_request_with(|q| q.method = Some(format!("GET{}", char::from(0x0A))));
+        assert!(
+            rule.matches(&request_with_control),
+            "`@validateByteRange 32-126` debe casar con byte 0x0A fuera de rango"
+        );
+
+        // Solo bytes imprimibles (32-126) -> NO casa
+        let clean_request = make_request_with(|q| q.method = Some("GET".to_string()));
+        assert!(
+            !rule.matches(&clean_request),
+            "`@validateByteRange 32-126` NO debe casar con solo bytes 32-126"
+        );
+    }
+
+    /// 1.1 `@validateUrlEncoding` casa con escape mal formado.
+    #[test]
+    fn test_validate_url_encoding_matches_on_malformed_escape() {
+        let rule = make_rule_with_conditions(vec![string_condition(
+            Collection::Query,
+            None,
+            "",
+            validate_url_encoding_operator(),
+        )]);
+
+        // Escape incompleto
+        assert!(
+            rule.matches(&make_request_with(|q| q.query = Some("foo%".to_string()))),
+            "`@validateUrlEncoding` debe casar con escape incompleto «%»"
+        );
+        // Escape con un solo hex
+        assert!(
+            rule.matches(&make_request_with(|q| q.query = Some("foo%2".to_string()))),
+            "`@validateUrlEncoding` debe casar con escape de un solo hex «%2»"
+        );
+        // Escape con no-hex
+        assert!(
+            rule.matches(&make_request_with(|q| q.query = Some("foo%GG".to_string()))),
+            "`@validateUrlEncoding` debe casar con escape no-hex «%GG»"
+        );
+        // Escape válido -> NO casa
+        assert!(
+            !rule.matches(&make_request_with(
+                |q| q.query = Some("foo%20bar".to_string())
+            )),
+            "`@validateUrlEncoding` NO debe casar con escape válido «%20»"
+        );
+        // Sin % -> NO casa
+        assert!(
+            !rule.matches(&make_request_with(|q| q.query = Some("foo bar".to_string()))),
+            "`@validateUrlEncoding` NO debe casar sin ningún «%»"
+        );
+    }
+
+    /// 1.1 `@validateUtf8Encoding` casa con UTF-8 inválido (si testeable).
+    ///
+    /// NOTA: Dado que el motor entrega `&str`/`String` (UTF-8 garantizado por Rust),
+    /// este test verifica la representación de bytes. Un valor UTF-8 válido con
+    /// multibyte NO casa. El caso real de bytes inválidos requiere fuentes binarias
+    /// futuras (D3 nota).
+    #[test]
+    fn test_validate_utf8_encoding_matches_on_invalid_utf8() {
+        let rule = make_rule_with_conditions(vec![string_condition(
+            Collection::Query,
+            None,
+            "",
+            validate_utf8_encoding_operator(),
+        )]);
+
+        // UTF-8 válido (ASCII) -> NO casa
+        assert!(
+            !rule.matches(&make_request_with(|q| q.query = Some("hello".to_string()))),
+            "`@validateUtf8Encoding` NO debe casar con ASCII válido"
+        );
+        // UTF-8 válido multibyte -> NO casa
+        assert!(
+            !rule.matches(&make_request_with(|q| q.query = Some("café".to_string()))),
+            "`@validateUtf8Encoding` NO debe casar con UTF-8 multibyte válido"
+        );
+
+        // NOTA: No se puede construir un String con UTF-8 inválido en Rust seguro.
+        // El validador tendría efecto real con colecciones binarias futuras.
+    }
+
+    /// 1.1 Evidencia: validador con pipeline no vacía anota el valor transformado.
+    #[test]
+    fn test_validator_evidence_with_non_empty_pipeline() {
+        let pipeline = "lowercase";
+        let rule = make_rule_with_conditions(vec![string_condition(
+            Collection::Query,
+            None,
+            pipeline,
+            validate_url_encoding_operator(),
+        )]);
+
+        let request = make_request_with(|q| q.query = Some("FOO%2XAR".to_string()));
+        let outcome = rule.evaluate(&request);
+
+        assert!(
+            outcome.matched,
+            "la regla debe casar (escape mal formado %2X: segundo dígito no hex)"
+        );
+        let evidence = outcome
+            .evidence
+            .expect("con pipeline no vacía debe haber evidencia");
+        assert_eq!(
+            evidence.get("query"),
+            Some(&"foo%2xar".to_string()),
+            "la evidencia debe anotar el valor transformado"
+        );
+    }
+
+    /// 1.1 Colección ausente: validador es neutral (fail-open).
+    #[test]
+    fn test_validator_absent_collection_is_neutral() {
+        let rule = make_rule_with_conditions(vec![string_condition(
+            Collection::UserAgent,
+            None,
+            "",
+            validate_byte_range_operator(vec![(32, 126)]),
+        )]);
+
+        let request = make_request_with(|q| q.user_agent = None);
+        let outcome = rule.evaluate(&request);
+
+        assert!(
+            !outcome.matched,
+            "colección ausente no casa (neutral, fail-open)"
+        );
+    }
+
+    /// 1.1 Un comparador sobre `is_tor` es incoherente y no casa (defensa en profundidad).
+    #[test]
+    fn test_comparator_on_is_tor_is_incoherent_and_does_not_match() {
+        let rule = make_rule_with_conditions(vec![Condition {
+            collection: Collection::IsTor,
+            key: None,
+            pipeline: TransformationPipeline::default(),
+            operator: gt_operator(100),
+        }]);
+
+        let tor_request = make_request_with(|q| q.is_tor = Some(true));
+        assert!(
+            !rule.matches(&tor_request),
+            "comparador sobre `is_tor` no debe casar (incoherente)"
+        );
+    }
+
+    /// 1.1 Un validador sobre `is_tor` es incoherente y no casa (defensa en profundidad).
+    #[test]
+    fn test_validator_on_is_tor_is_incoherent_and_does_not_match() {
+        let rule = make_rule_with_conditions(vec![Condition {
+            collection: Collection::IsTor,
+            key: None,
+            pipeline: TransformationPipeline::default(),
+            operator: validate_url_encoding_operator(),
+        }]);
+
+        let tor_request = make_request_with(|q| q.is_tor = Some(true));
+        assert!(
+            !rule.matches(&tor_request),
+            "validador sobre `is_tor` no debe casar (incoherente)"
         );
     }
 
@@ -3948,6 +4900,269 @@ mod tests {
                         Operator::Pm { .. } | Operator::IpMatch(_)
                     ),
                     "«{}»: el modo simple no puede proyectar «{}»",
+                    template.name,
+                    condition.operator.name()
+                );
+            }
+        }
+    }
+
+    // ── F2c-3: validación de los 8 nuevos operadores en `ConditionInput::compile` ──
+
+    /// 1.2 Un comparador con patrón entero se acepta.
+    #[test]
+    fn test_compile_accepts_comparator_with_integer_pattern() {
+        for operator in ["@gt", "@ge", "@lt", "@le", "@eq"] {
+            let input = ConditionInput {
+                collection: "method".to_string(),
+                key: None,
+                transformations: String::new(),
+                operator: Some(operator.to_string()),
+                pattern: "100".to_string(),
+            };
+            let condition = input.compile().unwrap_or_else(|error| {
+                panic!("«{operator}» con patrón entero debe compilar: {error}")
+            });
+            assert_eq!(
+                condition.operator.name(),
+                operator,
+                "el operador compilado debe ser «{operator}»"
+            );
+        }
+    }
+
+    /// 1.2 Un comparador con patrón no numérico se rechaza (400).
+    #[test]
+    fn test_compile_rejects_comparator_with_non_numeric_pattern() {
+        for operator in ["@gt", "@ge", "@lt", "@le", "@eq"] {
+            for pattern in ["abc", "10.5", "12abc", "+-10", "++5", "--3", ""] {
+                let input = ConditionInput {
+                    collection: "method".to_string(),
+                    key: None,
+                    transformations: String::new(),
+                    operator: Some(operator.to_string()),
+                    pattern: pattern.to_string(),
+                };
+                let error = input.compile().err();
+                assert!(
+                    matches!(error, Some(AppError::InvalidInput(_))),
+                    "«{operator}» con patrón «{pattern}» debe rechazarse con `InvalidInput`; error: {error:?}"
+                );
+            }
+        }
+    }
+
+    /// 1.2 Un comparador con patrón que desborda i64 se rechaza (400).
+    #[test]
+    fn test_compile_rejects_comparator_with_overflow_pattern() {
+        let overflow = (i64::MAX as u64 + 1).to_string(); // 9223372036854775808
+        for operator in ["@gt", "@ge", "@lt", "@le", "@eq"] {
+            let input = ConditionInput {
+                collection: "method".to_string(),
+                key: None,
+                transformations: String::new(),
+                operator: Some(operator.to_string()),
+                pattern: overflow.clone(),
+            };
+            let error = input.compile().err();
+            assert!(
+                matches!(error, Some(AppError::InvalidInput(_))),
+                "«{operator}» con patrón que desborda i64 debe rechazarse; error: {error:?}"
+            );
+        }
+    }
+
+    /// 1.2 `@validateByteRange` con lista de bytes y rangos válida se acepta.
+    #[test]
+    fn test_compile_accepts_validate_byte_range_with_valid_pattern() {
+        let input = ConditionInput {
+            collection: "method".to_string(),
+            key: None,
+            transformations: String::new(),
+            operator: Some("@validateByteRange".to_string()),
+            pattern: "10,13,32-126".to_string(),
+        };
+        let condition = input
+            .compile()
+            .expect("`@validateByteRange` con patrón válido debe compilar");
+        assert_eq!(
+            condition.operator.name(),
+            "@validateByteRange",
+            "el operador compilado debe ser `@validateByteRange`"
+        );
+    }
+
+    /// 1.2 `@validateByteRange` con token mal formado se rechaza (400).
+    #[test]
+    fn test_compile_rejects_validate_byte_range_with_malformed_token() {
+        for pattern in ["10,300-400", "10,,13", "10-", "-10", "abc", "10-5-3"] {
+            let input = ConditionInput {
+                collection: "method".to_string(),
+                key: None,
+                transformations: String::new(),
+                operator: Some("@validateByteRange".to_string()),
+                pattern: pattern.to_string(),
+            };
+            let error = input.compile().err();
+            assert!(
+                matches!(error, Some(AppError::InvalidInput(_))),
+                "`@validateByteRange` con token mal formado «{pattern}» debe rechazarse; error: {error:?}"
+            );
+        }
+    }
+
+    /// 1.2 `@validateByteRange` con min > max se rechaza (400).
+    #[test]
+    fn test_compile_rejects_validate_byte_range_with_min_greater_than_max() {
+        let input = ConditionInput {
+            collection: "method".to_string(),
+            key: None,
+            transformations: String::new(),
+            operator: Some("@validateByteRange".to_string()),
+            pattern: "200-100".to_string(),
+        };
+        let error = input.compile().err();
+        assert!(
+            matches!(error, Some(AppError::InvalidInput(_))),
+            "`@validateByteRange` con min > max debe rechazarse; error: {error:?}"
+        );
+    }
+
+    /// 1.2 `@validateByteRange` con valores fuera de 0-255 se rechaza (400).
+    #[test]
+    fn test_compile_rejects_validate_byte_range_with_out_of_bounds_values() {
+        for pattern in ["256", "300-400", "-1", "10-256"] {
+            let input = ConditionInput {
+                collection: "method".to_string(),
+                key: None,
+                transformations: String::new(),
+                operator: Some("@validateByteRange".to_string()),
+                pattern: pattern.to_string(),
+            };
+            let error = input.compile().err();
+            assert!(
+                matches!(error, Some(AppError::InvalidInput(_))),
+                "`@validateByteRange` con valor fuera de 0-255 «{pattern}» debe rechazarse; error: {error:?}"
+            );
+        }
+    }
+
+    /// 1.2 `@validateByteRange` con lista vacía se rechaza (400).
+    #[test]
+    fn test_compile_rejects_validate_byte_range_with_empty_pattern() {
+        let input = ConditionInput {
+            collection: "method".to_string(),
+            key: None,
+            transformations: String::new(),
+            operator: Some("@validateByteRange".to_string()),
+            pattern: String::new(),
+        };
+        let error = input.compile().err();
+        assert!(
+            matches!(error, Some(AppError::InvalidInput(_))),
+            "`@validateByteRange` con patrón vacío debe rechazarse; error: {error:?}"
+        );
+    }
+
+    /// 1.2 `@validateUrlEncoding` y `@validateUtf8Encoding` con patrón vacío se aceptan.
+    #[test]
+    fn test_compile_accepts_encoding_validators_with_empty_pattern() {
+        for operator in ["@validateUrlEncoding", "@validateUtf8Encoding"] {
+            let input = ConditionInput {
+                collection: "query".to_string(),
+                key: None,
+                transformations: String::new(),
+                operator: Some(operator.to_string()),
+                pattern: String::new(),
+            };
+            let condition = input.compile().unwrap_or_else(|error| {
+                panic!("«{operator}» con patrón vacío debe compilar: {error}")
+            });
+            assert_eq!(
+                condition.operator.name(),
+                operator,
+                "el operador compilado debe ser «{operator}»"
+            );
+        }
+    }
+
+    /// 1.2 `@validateUrlEncoding` y `@validateUtf8Encoding` con patrón no vacío se rechazan (400).
+    #[test]
+    fn test_compile_rejects_encoding_validators_with_non_empty_pattern() {
+        for operator in ["@validateUrlEncoding", "@validateUtf8Encoding"] {
+            let input = ConditionInput {
+                collection: "query".to_string(),
+                key: None,
+                transformations: String::new(),
+                operator: Some(operator.to_string()),
+                pattern: "x".to_string(),
+            };
+            let error = input.compile().err();
+            assert!(
+                matches!(error, Some(AppError::InvalidInput(_))),
+                "«{operator}» con patrón no vacío debe rechazarse; error: {error:?}"
+            );
+        }
+    }
+
+    /// 1.2 Cualquiera de los 8 operadores nuevos sobre `is_tor` se rechaza (400).
+    #[test]
+    fn test_compile_rejects_new_operators_on_is_tor() {
+        let operators = [
+            ("@gt", "100"),
+            ("@ge", "100"),
+            ("@lt", "100"),
+            ("@le", "100"),
+            ("@eq", "100"),
+            ("@validateByteRange", "32-126"),
+            ("@validateUrlEncoding", ""),
+            ("@validateUtf8Encoding", ""),
+        ];
+        for (operator, pattern) in operators {
+            let input = ConditionInput {
+                collection: "is_tor".to_string(),
+                key: None,
+                transformations: String::new(),
+                operator: Some(operator.to_string()),
+                pattern: pattern.to_string(),
+            };
+            let error = input.compile().err();
+            assert!(
+                matches!(error, Some(AppError::InvalidInput(_))),
+                "«{operator}» sobre `is_tor` debe rechazarse con `InvalidInput`; error: {error:?}"
+            );
+        }
+    }
+
+    /// 1.4 El modo simple no produce ninguno de los 8 operadores nuevos: solo `@rx` y `@truthy`.
+    #[test]
+    fn test_simple_mode_never_produces_new_operators() {
+        use crate::templates::all_rule_templates;
+
+        for template in &all_rule_templates() {
+            let mut rule = make_rule(None).rule;
+            rule.id = 0;
+            rule.ip_address = template.ip_address.clone();
+            rule.protocol = template.protocol.clone();
+            rule.fqdn = template.fqdn.clone();
+            rule.path = template.path.clone();
+            rule.query = template.query.clone();
+            rule.city_name = template.city_name.clone();
+            rule.country_name = template.country_name.clone();
+            rule.country_code = template.country_code.clone();
+            rule.user_agent = template.user_agent.clone();
+            rule.method = template.method.clone();
+            rule.referer = template.referer.clone();
+            rule.content_type = template.content_type.clone();
+            rule.accept_language = template.accept_language.clone();
+            rule.x_request_id = template.x_request_id.clone();
+
+            let pipeline =
+                TransformationPipeline::parse(&template.transformations).unwrap_or_default();
+            for condition in condition::project(&rule, &pipeline) {
+                assert!(
+                    matches!(condition.operator, Operator::Rx(_) | Operator::Truthy),
+                    "«{}»: el modo simple solo puede proyectar `@rx` o `@truthy` —ni comparadores ni validadores—, no «{}»",
                     template.name,
                     condition.operator.name()
                 );

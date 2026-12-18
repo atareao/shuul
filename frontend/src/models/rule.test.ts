@@ -7,6 +7,7 @@ import {
   CONDITION_COLLECTIONS,
   CONDITION_OPERATORS,
 } from "./rule";
+import { operatorRequiresPattern } from "@/components/dialogs/condition_editor_model";
 import type Rule from "./rule";
 import type {
   Collection,
@@ -252,14 +253,18 @@ describe("los catálogos de colecciones", () => {
 
 // ─── Operadores: el catálogo editable y la neutralidad del modo simple ───────
 // F2c-1 abre el vocabulario de operadores con los seis operadores de cadena de
-// Coraza y F2c-2 lo cierra con `@pm` e `@ipMatch`. El editor ofrece **nueve**
-// —`@rx` por defecto más los seis de cadena y los dos nuevos— y `@truthy` queda
+// Coraza y F2c-2 lo cierra con `@pm` e `@ipMatch`. F2c-3 añade los cinco
+// comparadores numéricos (`@gt`, `@ge`, `@lt`, `@le`, `@eq`) y los tres
+// validadores (`@validateByteRange`, `@validateUrlEncoding`, `@validateUtf8Encoding`).
+// El editor ofrece **dieciséis** —`@rx` por defecto más los seis de cadena, los dos
+// de F2c-2, los cinco comparadores y los tres validadores— y `@truthy` queda
 // fuera: es el operador **fijo** de la colección booleana `is_tor`, no una
 // elección. El modo simple, en cambio, no cambia: `project()` compila siempre
 // `@rx` —y `@truthy` para la columna `is_tor`—, así que ninguna regla proyectada
-// desde los 14 campos alcanza un operador de cadena ni los dos nuevos.
+// desde los 14 campos alcanza un operador de cadena, los dos de F2c-2, los cinco
+// comparadores ni los tres validadores.
 describe("los catálogos de operadores", () => {
-  it("CONDITION_OPERATORS son los nueve editables, con `@rx` primero y sin `@truthy`", () => {
+  it("CONDITION_OPERATORS son los diecisiete editables, con `@rx` primero y sin `@truthy`", () => {
     const expected: readonly ConditionOperator[] = [
       "@rx",
       "@contains",
@@ -270,17 +275,34 @@ describe("los catálogos de operadores", () => {
       "@unconditionalMatch",
       "@pm",
       "@ipMatch",
+      "@gt",
+      "@ge",
+      "@lt",
+      "@le",
+      "@eq",
+      "@validateByteRange",
+      "@validateUrlEncoding",
+      "@validateUtf8Encoding",
     ];
 
     expect([...CONDITION_OPERATORS]).toEqual([...expected]);
-    expect(CONDITION_OPERATORS).toHaveLength(9);
-    expect(new Set(CONDITION_OPERATORS).size).toBe(9);
+    expect(CONDITION_OPERATORS).toHaveLength(17);
+    expect(new Set(CONDITION_OPERATORS).size).toBe(17);
 
     // `@truthy` no es una elección del editor: la fila `is_tor` lo fija.
     const catalog: readonly string[] = CONDITION_OPERATORS;
     expect(catalog).not.toContain("@truthy");
     expect(catalog).toContain("@pm");
     expect(catalog).toContain("@ipMatch");
+    // Los 8 nuevos de F2c-3
+    expect(catalog).toContain("@gt");
+    expect(catalog).toContain("@ge");
+    expect(catalog).toContain("@lt");
+    expect(catalog).toContain("@le");
+    expect(catalog).toContain("@eq");
+    expect(catalog).toContain("@validateByteRange");
+    expect(catalog).toContain("@validateUrlEncoding");
+    expect(catalog).toContain("@validateUtf8Encoding");
   });
 });
 
@@ -434,8 +456,8 @@ describe("projectConditions", () => {
       "@truthy",
     ]);
 
-    // Y ninguna lleva un operador de cadena ni los dos de F2c-2: la proyección
-    // no los alcanza.
+    // Y ninguna lleva un operador de cadena, los dos de F2c-2, los cinco
+    // comparadores ni los tres validadores: la proyección no los alcanza.
     const nonProjectedOperators: readonly string[] = [
       "@contains",
       "@streq",
@@ -445,6 +467,14 @@ describe("projectConditions", () => {
       "@unconditionalMatch",
       "@pm",
       "@ipMatch",
+      "@gt",
+      "@ge",
+      "@lt",
+      "@le",
+      "@eq",
+      "@validateByteRange",
+      "@validateUrlEncoding",
+      "@validateUtf8Encoding",
     ];
     const operators: readonly string[] = conditions.map(
       (condition) => condition.operator ?? "",
@@ -452,5 +482,69 @@ describe("projectConditions", () => {
     for (const operator of nonProjectedOperators) {
       expect(operators).not.toContain(operator);
     }
+  });
+});
+
+// ─── operatorRequiresPattern: qué operadores exigen patrón ──────────────────
+// F2c-3: los operadores nuevos cambian el contrato:
+// - `@unconditionalMatch`, `@validateUrlEncoding`, `@validateUtf8Encoding` NO exigen patrón (patrón vacío obligatorio)
+// - El resto (incluidos comparadores y @validateByteRange) SÍ exigen patrón no vacío
+describe("operatorRequiresPattern", () => {
+  it("es falso para @unconditionalMatch", () => {
+    expect(operatorRequiresPattern("@unconditionalMatch")).toBe(false);
+  });
+
+  it("es falso para @validateUrlEncoding", () => {
+    expect(operatorRequiresPattern("@validateUrlEncoding")).toBe(false);
+  });
+
+  it("es falso para @validateUtf8Encoding", () => {
+    expect(operatorRequiresPattern("@validateUtf8Encoding")).toBe(false);
+  });
+
+  it("es verdadero para @rx", () => {
+    expect(operatorRequiresPattern("@rx")).toBe(true);
+  });
+
+  it("es verdadero para los seis operadores de cadena", () => {
+    for (const op of [
+      "@contains",
+      "@streq",
+      "@beginsWith",
+      "@endsWith",
+      "@within",
+    ] as const) {
+      expect(operatorRequiresPattern(op)).toBe(true);
+    }
+  });
+
+  it("es verdadero para @pm y @ipMatch", () => {
+    expect(operatorRequiresPattern("@pm")).toBe(true);
+    expect(operatorRequiresPattern("@ipMatch")).toBe(true);
+  });
+
+  it("es verdadero para los cinco comparadores numéricos", () => {
+    for (const op of ["@gt", "@ge", "@lt", "@le", "@eq"] as const) {
+      expect(operatorRequiresPattern(op)).toBe(true);
+    }
+  });
+
+  it("es verdadero para @validateByteRange", () => {
+    expect(operatorRequiresPattern("@validateByteRange")).toBe(true);
+  });
+
+  it("todos los editables están cubiertos: 14 true, 3 false", () => {
+    let trueCount = 0;
+    let falseCount = 0;
+    for (const op of CONDITION_OPERATORS) {
+      if (operatorRequiresPattern(op)) {
+        trueCount++;
+      } else {
+        falseCount++;
+      }
+    }
+    expect(trueCount).toBe(14);
+    expect(falseCount).toBe(3);
+    expect(trueCount + falseCount).toBe(17);
   });
 });

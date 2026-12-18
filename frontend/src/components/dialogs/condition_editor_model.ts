@@ -36,10 +36,11 @@ export type ConditionMode = "simple" | "advanced";
  * retirar filas no reasigne el foco ni el identificador de los Inputs ya
  * montados.
  *
- * `operator` es la elección de la fila y sólo admite los nueve operadores
- * editables: `@truthy` queda fuera porque la colección booleana `is_tor` fija su
- * operador al serializar y su fila no ofrece selector. El valor por defecto de
- * una fila nueva es `@rx`, el mismo que la API asume cuando el campo se omite.
+ * `operator` es la elección de la fila y sólo acepta valores del tipo
+ * `EditableConditionOperator` (todos los operadores editables menos `@truthy`,
+ * cuya colección `is_tor` fija su operador al serializar y no ofrece selector).
+ * El valor por defecto de una fila nueva es `@rx`, el mismo que la API asume
+ * cuando el campo se omite.
  */
 export interface DraftCondition {
   uid: number;
@@ -155,11 +156,13 @@ function editableOperator(
 /**
  * ¿El operador exige un patrón no vacío?
  *
- * Falso **sólo** para `@unconditionalMatch`, cuyo contrato es el patrón vacío
- * —dejar el anterior produciría un `400`—: es el único de los nueve editables que
- * casa sin comparar contra nada. El resto —`@rx`, `@contains`, `@streq`,
- * `@beginsWith`, `@endsWith`, `@within`, `@pm` e `@ipMatch`— compara contra el
- * patrón y lo exige no vacío, así que lo requiere.
+ * Falso para `@unconditionalMatch`, `@validateUrlEncoding` y
+ * `@validateUtf8Encoding`: su contrato es el patrón vacío —dejar el anterior
+ * produciría un `400`—. Estos tres operadores casan sin comparar contra un
+ * patrón. El resto —`@rx`, `@contains`, `@streq`, `@beginsWith`, `@endsWith`,
+ * `@within`, `@pm`, `@ipMatch`, los cinco comparadores numéricos (`@gt`, `@ge`,
+ * `@lt`, `@le`, `@eq`) y `@validateByteRange`— compara contra el patrón y lo
+ * exige no vacío, así que lo requiere.
  *
  * Vive aquí, en el modelo puro, porque lo consumen los dos lados del editor: el
  * componente para decidir si muestra el campo de patrón y el diálogo para la
@@ -168,7 +171,144 @@ function editableOperator(
 export function operatorRequiresPattern(
   operator: EditableConditionOperator,
 ): boolean {
-  return operator !== "@unconditionalMatch";
+  return (
+    operator !== "@unconditionalMatch" &&
+    operator !== "@validateUrlEncoding" &&
+    operator !== "@validateUtf8Encoding"
+  );
+}
+
+/**
+ * Valida el patrón de un comparador numérico (`@gt`, `@ge`, `@lt`, `@le`, `@eq`).
+ *
+ * El backend exige un entero estricto: espacios recortados, signo opcional,
+ * solo dígitos. El cliente replica esta validación para señalar la fila sin
+ * esperar al servidor.
+ *
+ * Devuelve `null` si es válido, o la clave de traducción del error si no lo es.
+ */
+export function validateComparatorPattern(pattern: string): string | null {
+  const trimmed = pattern.trim();
+  if (trimmed === "") {
+    return "This pattern is required";
+  }
+  // Entero estricto: signo opcional seguido solo de dígitos
+  if (!/^[+-]?\d+$/.test(trimmed)) {
+    return "Pattern must be a valid integer";
+  }
+  // Verificar que quepa en i64 (el backend también lo hace)
+  const num = BigInt(trimmed);
+  if (num < BigInt("-9223372036854775808") || num > BigInt("9223372036854775807")) {
+    return "Pattern must be a valid integer";
+  }
+  return null;
+}
+
+/**
+ * Valida el patrón de `@validateByteRange`.
+ *
+ * Formato: lista de tokens `n` o `min-max` separados por comas.
+ * Cada token: `n` (0-255) o `min-max` (0 ≤ min ≤ max ≤ 255).
+ * Se permite espacio alrededor de las comas; mínimo 1 token.
+ *
+ * Devuelve `null` si es válido, o la clave de traducción del error si no lo es.
+ *
+ * Orden de validación:
+ * 1. Estructura del token (formato `min-max` correcto)
+ * 2. Rangos de valores (0-255)
+ * 3. Relación min ≤ max
+ */
+export function validateByteRangePattern(pattern: string): string | null {
+  const trimmed = pattern.trim();
+  if (trimmed === "") {
+    return "This pattern is required";
+  }
+  const tokens = trimmed.split(",").map((t) => t.trim());
+  if (tokens.length === 0 || tokens.some((t) => t === "")) {
+    return "Invalid byte range token";
+  }
+  for (const token of tokens) {
+    if (token.includes("-")) {
+      // Formato min-max
+      const parts = token.split("-");
+      if (parts.length !== 2 || parts[0].trim() === "" || parts[1].trim() === "") {
+        return "Invalid byte range token";
+      }
+      const minStr = parts[0].trim();
+      const maxStr = parts[1].trim();
+      const min = parseInt(minStr, 10);
+      const max = parseInt(maxStr, 10);
+      if (isNaN(min) || isNaN(max)) {
+        return "Invalid byte range token";
+      }
+      // Validar rango 0-255
+      if (min < 0 || min > 255 || max < 0 || max > 255) {
+        return "Invalid byte range token";
+      }
+      // Validar min ≤ max
+      if (min > max) {
+        return "Invalid byte range: min > max";
+      }
+    } else {
+      // Valor único
+      const value = parseInt(token, 10);
+      if (isNaN(value)) {
+        return "Invalid byte range token";
+      }
+      // Validar rango 0-255
+      if (value < 0 || value > 255) {
+        return "Byte value out of range 0-255";
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Valida que el patrón esté vacío para los validadores de codificación.
+ *
+ * `@validateUrlEncoding` y `@validateUtf8Encoding` exigen patrón vacío.
+ * Si el borrador retiene un patrón residual (p.ej. al cambiar de operador),
+ * la validación de fila lo rechaza.
+ *
+ * Devuelve `null` si es válido (vacío), o la clave de traducción del error.
+ */
+export function validateEncodingValidatorPattern(pattern: string): string | null {
+  if (pattern.trim() !== "") {
+    return "This pattern must be empty";
+  }
+  return null;
+}
+
+/**
+ * Devuelve la clave de traducción del error de patrón para un operador dado,
+ * o `null` si el patrón es válido para ese operador.
+ *
+ * Centraliza el mapeo operador → validador para que el diálogo (que bloquea
+ * el guardado) y el editor (que muestra el mensaje) no dupliquen el switch.
+ */
+export function validatePatternForOperator(
+  operator: EditableConditionOperator,
+  pattern: string,
+): string | null {
+  switch (operator) {
+    case "@gt":
+    case "@ge":
+    case "@lt":
+    case "@le":
+    case "@eq":
+      return validateComparatorPattern(pattern);
+    case "@validateByteRange":
+      return validateByteRangePattern(pattern);
+    case "@validateUrlEncoding":
+    case "@validateUtf8Encoding":
+      return validateEncodingValidatorPattern(pattern);
+    default:
+      if (!operatorRequiresPattern(operator)) {
+        return null;
+      }
+      return pattern.trim() === "" ? "This pattern is required" : null;
+  }
 }
 
 /**

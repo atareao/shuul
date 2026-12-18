@@ -1,22 +1,25 @@
 # HANDOFF — shuul
 
-**Fecha:** 2026-12-17 · **Rama:** `feature/waf-pm-and-ipmatch-operators`
+**Fecha:** 2026-12-18 · **Rama:** `feature/waf-comparison-and-validation-operators` (desde `develop`)
 
-## Estado: F2c-2 completada, pendiente merge del PR
+## Estado: F2c-3 COMPLETA — pendiente solo de PR/merge
 
-- Change OpenSpec `waf-pm-and-ipmatch-operators` (@pm e @ipMatch): implementado, auditado, documentado y **archivado** (`openspec/changes/archive/2026-12-17-waf-pm-and-ipmatch-operators/`).
-- 50/50 tareas de `tasks.md` marcadas. Gates verdes: backend 711/0/1, flake 0/10, clippy lib/bins 0, all-targets 81=base, fmt 0; frontend 133, tsc 0, eslint 0.
-- **PR #152 → `develop` abierto**: https://github.com/atareao/shuul/pull/152
-- Commits en la rama: `ed41e95` (reestructuración docs AGENTS.md → docs/) y `4b52f4f` (feat F2c-2 + archive).
+- Change `waf-comparison-and-validation-operators` **implementado y archivado** (`openspec/changes/archive/2026-12-18-waf-comparison-and-validation-operators/`); deltas consolidados en `openspec/specs/rule-matching/spec.md` y `openspec/specs/rules/spec.md`. `openspec validate --strict` limpio.
+- 8 operadores nuevos: comparadores `@gt`/`@ge`/`@lt`/`@le`/`@eq` (enteros **estrictos** i64, divergencia deliberada con el `atoi` de Coraza) y validadores `@validateByteRange`/`@validateUrlEncoding`/`@validateUtf8Encoding` (detectores de violación). `Operator` pasa de **diez a dieciocho** variantes; catálogo editable del diálogo de **nueve a diecisiete**.
+- **Gates verdes:** backend **798** verdes / **0** rojos (11 suites), `cargo clippy --lib --bins -- -D warnings` = 0, `cargo fmt --check` limpio, `--all-targets` sin avisos nuevos (8 preexistentes en `rule.rs`); frontend **169** verdes (13 ficheros), `pnpm tsc -b` y `pnpm eslint .` = 0.
+- Commits: `87ada9c` (RED), `953c727` (frontend GREEN), `c31eec5`+`f7927b4` (backend GREEN), `d09f382` (refactor 3.1-3.3), `332ac25` (docs fase 4), `c008fd2` (archive fase 5).
+- Auditorías: `@rust-reviewer` y `@react-reviewer` → **sin bloqueantes**; hallazgos aplicados (dedup comparadores, comentarios canónicos, tests aislados).
+- Issue **#154**. Plan: `plans/PLAN-001-ARCHIVED.md`.
 
-## Tarea pendiente
+## Siguiente tarea (única): cerrar la entrega
 
-1. Esperar CI del PR #152 y **merge** (decisión del usuario).
-2. Tras merge: sincronizar `develop` y borrar la rama feature.
-3. Siguiente feature del roadmap: **F2c-3** (comparadores `@gt`/`@ge`/`@lt`/`@le`/`@eq` y validadores `@validateByteRange`/`@validateUrlEncoding`/`@validateUtf8Encoding`; `@ipMatchF` sigue fuera) — requiere issue + change OpenSpec nuevos.
+1. `git push -u origin feature/waf-comparison-and-validation-operators`.
+2. PR a `develop` (gitflow + gitmoji). CI verde.
+3. Merge, borrar rama, cerrar issue #154.
 
-## Notas de proceso (aprendido esta sesión)
+## Notas de proceso (vigentes)
 
-- OpenSpec 1.13.2: el `archive` **rechaza renombrados de escenario** en bloques MODIFIED incluso con `--no-validate` (el rechazo está en la fusión, `specs-apply.js`). Patrón válido: conservar el nombre original en el delta, archivar, y renombrar el header con commit de mantenimiento posterior.
-- Los subagentes `general` fallan con editores de fichero sobre markdown con caracteres especiales: usar scripts python con `assert count==1` por sustitución.
-- Un subagente editó `openspec/specs/rules/spec.md` con un change activo (habría huérfano el change): prohibido; vigilar en futuros lanzamientos.
+- OpenSpec 1.13.2: `archive` rechaza renombrados de escenario en MODIFIED. Este change NO renombraba escenarios → archive directo (con `--yes` por tareas 5.x abiertas, luego marcadas).
+- Subagentes `general`/dev poco fiables para markdown complejo y refactors largos (agotan pasos, pisan ficheros). Estrategia fiable: re-medir gates tras cada delegación y cerrar los flecos uno mismo con scripts python (`assert count==1`).
+- Prohibido que un subagente toque `openspec/specs/` con change activo.
+- Frontend con `pnpm` (no npm). Puerta SDD: `just check-spec` antes de tocar código.

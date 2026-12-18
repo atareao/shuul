@@ -34,6 +34,10 @@ import {
   operatorRequiresPattern,
   seedConditions,
   serializeCondition,
+  validateByteRangePattern,
+  validateComparatorPattern,
+  validateEncodingValidatorPattern,
+  validatePatternForOperator,
 } from "./condition_editor_model";
 import type { ConditionMode, DraftCondition } from "./condition_editor_model";
 
@@ -341,14 +345,25 @@ export default function RuleDialog({
    * Fija el operador de una fila.
    *
    * Sólo lo eligen las filas de texto: la booleana `is_tor` no ofrece selector y
-   * fija `@truthy` al serializar. El patrón no se toca —el borrador lo conserva
-   * aunque el campo se oculte en `@unconditionalMatch`, para recuperarlo al
-   * volver a un operador que lo exija—.
+   * fija `@truthy` al serializar. Al cambiar de operador se limpia el patrón: los
+   * operadores que no lo exigen (`@unconditionalMatch`, `@validateUrlEncoding`,
+   * `@validateUtf8Encoding`) deben enviar vacío, y los que lo exigen esperan un
+   * formato distinto (entero, lista de rangos, regex, etc.), así que conservar el
+   * anterior produciría un valor residual inválido.
    */
   const updateConditionOperator = useCallback(
     (uid: number, operator: EditableConditionOperator) => {
       setConditions((prev) =>
-        prev.map((row) => (row.uid === uid ? { ...row, operator } : row)),
+        prev.map((row) => {
+          if (row.uid !== uid) {
+            return row;
+          }
+          return {
+            ...row,
+            operator,
+            pattern: "",
+          };
+        }),
       );
     },
     [],
@@ -515,8 +530,77 @@ export default function RuleDialog({
             row.pattern.trim() === "",
         )
         .map((row) => row.uid);
-      if (pendingKey.length > 0 || pendingPattern.length > 0) {
-        setInvalidUids({ key: pendingKey, pattern: pendingPattern });
+
+      // Validaciones específicas de los nuevos operadores (F2c-3):
+      // - Comparadores (@gt, @ge, @lt, @le, @eq): entero estricto
+      // - @validateByteRange: tokens n/min-max, 0-255, min ≤ max
+      // - @validateUrlEncoding, @validateUtf8Encoding: patrón vacío obligatorio
+      const invalidComparatorUids: number[] = [];
+      const invalidByteRangeUids: number[] = [];
+      const invalidEncodingValidatorUids: number[] = [];
+
+      for (const row of conditions) {
+        if (row.collection === "is_tor") {
+          continue;
+        }
+        switch (row.operator) {
+          case "@gt":
+          case "@ge":
+          case "@lt":
+          case "@le":
+          case "@eq": {
+            const error = validateComparatorPattern(row.pattern);
+            if (error) {
+              invalidComparatorUids.push(row.uid);
+            }
+            break;
+          }
+          case "@validateByteRange": {
+            const error = validateByteRangePattern(row.pattern);
+            if (error) {
+              invalidByteRangeUids.push(row.uid);
+            }
+            break;
+          }
+          case "@validateUrlEncoding":
+          case "@validateUtf8Encoding": {
+            const error = validateEncodingValidatorPattern(row.pattern);
+            if (error) {
+              invalidEncodingValidatorUids.push(row.uid);
+            }
+            break;
+          }
+        }
+      }
+
+      // Agregar los nuevos errores al estado de validación para que el componente
+      // los muestre. Usamos la utilidad centralizada `validatePatternForOperator`
+      // para evitar duplicar el switch entre este archivo y `condition_editor.tsx`.
+      // Como el estado actual solo tiene `key` y `pattern`, reutilizamos `pattern`
+      // para los errores de formato de patrón —el mensaje de alerta se deriva del
+      // tipo de operador en el componente—. Se usa un Set para evitar uids
+      // duplicados cuando un comparador con patrón vacío cae tanto en
+      // `pendingPattern` como en `invalidComparatorUids`.
+      const patternErrorUids = new Set<number>();
+      for (const row of conditions) {
+        if (row.collection === "is_tor") {
+          continue;
+        }
+        const error = validatePatternForOperator(row.operator, row.pattern);
+        if (error) {
+          patternErrorUids.add(row.uid);
+        }
+      }
+      const allPatternErrors = [
+        ...pendingPattern,
+        ...invalidComparatorUids,
+        ...invalidByteRangeUids,
+        ...invalidEncodingValidatorUids,
+        ...patternErrorUids,
+      ];
+
+      if (pendingKey.length > 0 || allPatternErrors.length > 0) {
+        setInvalidUids({ key: pendingKey, pattern: allPatternErrors });
         return;
       }
     }

@@ -254,7 +254,15 @@ impl Collection {
 /// de patrones separados por espacios, insensible a mayúsculas ASCII, autómata
 /// construido una sola vez al compilar la condición— y **`@ipMatch`** —lista de
 /// direcciones y rangos CIDR separados por comas—.
+/// Desde F2c-3 el vocabulario se abre con **8 nuevos operadores**: 5 comparadores
+/// numéricos (`@gt`, `@ge`, `@lt`, `@le`, `@eq`) y 3 validadores de formato
+/// (`@validateByteRange`, `@validateUrlEncoding`, `@validateUtf8Encoding`).
+/// Los 8 se usan solo en tests (RED); la implementación de producción es Fase 2.
 #[derive(Debug, Clone)]
+#[allow(
+    dead_code,
+    reason = "variantes stub para tests RED; implementación en Fase 2"
+)]
 pub enum Operator {
     /// Compara el valor transformado con un regex.
     Rx(Regex),
@@ -312,6 +320,23 @@ pub enum Operator {
     /// El valor transformado, interpretado como **dirección IP**, **pertenece** a
     /// alguna de las redes de la lista (IPv4 o IPv6, con o sin máscara).
     IpMatch(Vec<IpNetwork>),
+    // ── F2c-3: nuevos operadores (stubs para tests RED) ──
+    /// Valor parseado estrictamente como i64 > umbral.
+    Gt(i64),
+    /// Valor parseado estrictamente como i64 >= umbral.
+    Ge(i64),
+    /// Valor parseado estrictamente como i64 < umbral.
+    Lt(i64),
+    /// Valor parseado estrictamente como i64 <= umbral.
+    Le(i64),
+    /// Valor parseado estrictamente como i64 == umbral (numérico, no léxico).
+    Eq(i64),
+    /// Casa si algún byte del valor está fuera de los rangos permitidos.
+    ValidateByteRange(Vec<(u8, u8)>),
+    /// Casa si hay escape URL mal formado (% no seguido de 2 hex).
+    ValidateUrlEncoding,
+    /// Casa si los bytes del valor no son UTF-8 válido.
+    ValidateUtf8Encoding,
 }
 
 impl Operator {
@@ -337,6 +362,14 @@ impl Operator {
             Self::UnconditionalMatch => "@unconditionalMatch",
             Self::Pm { .. } => "@pm",
             Self::IpMatch(_) => "@ipMatch",
+            Self::Gt(_) => "@gt",
+            Self::Ge(_) => "@ge",
+            Self::Lt(_) => "@lt",
+            Self::Le(_) => "@le",
+            Self::Eq(_) => "@eq",
+            Self::ValidateByteRange(_) => "@validateByteRange",
+            Self::ValidateUrlEncoding => "@validateUrlEncoding",
+            Self::ValidateUtf8Encoding => "@validateUtf8Encoding",
         }
     }
 
@@ -381,7 +414,10 @@ impl Operator {
                     .collect::<Vec<_>>()
                     .join(","),
             ),
-            Self::Truthy | Self::UnconditionalMatch => Cow::Borrowed(""),
+            Self::Truthy
+            | Self::UnconditionalMatch
+            | Self::ValidateUrlEncoding
+            | Self::ValidateUtf8Encoding => Cow::Borrowed(""),
             // `@pm` guarda sus patrones ya partidos: la forma canónica los une por
             // **un** espacio, de modo que `curl  wget   nikto` y `curl wget nikto`
             // se persisten ambos como `curl wget nikto`.
@@ -394,6 +430,25 @@ impl Operator {
                 networks
                     .iter()
                     .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            ),
+            // Comparadores numéricos: patrón canónico es el umbral como i64 to_string()
+            Self::Gt(threshold)
+            | Self::Ge(threshold)
+            | Self::Lt(threshold)
+            | Self::Le(threshold)
+            | Self::Eq(threshold) => Cow::Owned(threshold.to_string()),
+            Self::ValidateByteRange(ranges) => Cow::Owned(
+                ranges
+                    .iter()
+                    .map(|(min, max)| {
+                        if min == max {
+                            min.to_string()
+                        } else {
+                            format!("{min}-{max}")
+                        }
+                    })
                     .collect::<Vec<_>>()
                     .join(","),
             ),
@@ -670,7 +725,15 @@ mod tests {
             | Operator::Within(_)
             | Operator::UnconditionalMatch
             | Operator::Pm { .. }
-            | Operator::IpMatch(_) => {
+            | Operator::IpMatch(_)
+            | Operator::Gt(_)
+            | Operator::Ge(_)
+            | Operator::Lt(_)
+            | Operator::Le(_)
+            | Operator::Eq(_)
+            | Operator::ValidateByteRange(_)
+            | Operator::ValidateUrlEncoding
+            | Operator::ValidateUtf8Encoding => {
                 unreachable!("el sujeto de este test es `Operator::Rx`")
             },
         }
@@ -1386,6 +1449,112 @@ mod tests {
             &*ip_match.pattern(),
             "10.0.0.0/8,192.168.1.100/32",
             "el patrón canónico de `@ipMatch` es la lista unida por coma sin espacios"
+        );
+    }
+
+    // ── F2c-3: vocabulario y patrón canónico de los 8 nuevos operadores ──
+
+    /// 1.4 los 8 operadores nuevos exponen su nombre canónico de Coraza.
+    #[test]
+    fn test_new_operators_names() {
+        let cases: [(Operator, &str); 8] = [
+            (Operator::Gt(100), "@gt"),
+            (Operator::Ge(100), "@ge"),
+            (Operator::Lt(100), "@lt"),
+            (Operator::Le(100), "@le"),
+            (Operator::Eq(100), "@eq"),
+            (
+                Operator::ValidateByteRange(vec![(32, 126)]),
+                "@validateByteRange",
+            ),
+            (Operator::ValidateUrlEncoding, "@validateUrlEncoding"),
+            (Operator::ValidateUtf8Encoding, "@validateUtf8Encoding"),
+        ];
+
+        for (operator, expected) in cases {
+            assert_eq!(
+                operator.name(),
+                expected,
+                "el operador {operator:?} debe exponer su nombre canónico de Coraza"
+            );
+        }
+    }
+
+    /// 1.4 el patrón canónico de cada operador nuevo.
+    #[test]
+    fn test_new_operators_canonical_pattern() {
+        let cases: [(Operator, &str); 8] = [
+            (Operator::Gt(100), "100"),
+            (Operator::Ge(100), "100"),
+            (Operator::Lt(100), "100"),
+            (Operator::Le(100), "100"),
+            (Operator::Eq(100), "100"),
+            (
+                Operator::ValidateByteRange(vec![(10, 10), (13, 13), (32, 126)]),
+                "10,13,32-126",
+            ),
+            (Operator::ValidateUrlEncoding, ""),
+            (Operator::ValidateUtf8Encoding, ""),
+        ];
+
+        for (operator, expected) in cases {
+            assert_eq!(
+                &*operator.pattern(),
+                expected,
+                "el patrón canónico de {operator:?} debe ser «{expected}»"
+            );
+        }
+    }
+
+    /// 1.4 la canonicidad del patrón de comparadores: recorta espacios, signo opcional, -0 → 0.
+    #[test]
+    fn test_comparator_operators_canonicalize_threshold() {
+        let cases: [(Operator, &str); 4] = [
+            (Operator::Gt(100), "100"),
+            (Operator::Gt(5), "5"),
+            (Operator::Gt(0), "0"),
+            (Operator::Gt(-5), "-5"),
+        ];
+
+        for (operator, expected) in cases {
+            assert_eq!(
+                &*operator.pattern(),
+                expected,
+                "el patrón canónico de {operator:?} debe ser «{expected}»"
+            );
+        }
+    }
+
+    /// 1.4 la canonicidad del patrón de `@validateByteRange`: une por coma sin espacios.
+    #[test]
+    fn test_validate_byte_range_canonical_pattern_joins_by_comma_no_spaces() {
+        let operator = Operator::ValidateByteRange(vec![(10, 10), (13, 13), (32, 126)]);
+        assert_eq!(
+            &*operator.pattern(),
+            "10,13,32-126",
+            "el patrón canónico une rangos y bytes sueltos por coma sin espacios"
+        );
+
+        let operator = Operator::ValidateByteRange(vec![(0, 255)]);
+        assert_eq!(
+            &*operator.pattern(),
+            "0-255",
+            "un rango completo 0-255 se serializa como «0-255»"
+        );
+    }
+
+    /// 1.4 los validadores de codificación no llevan patrón (cadena vacía).
+    #[test]
+    fn test_encoding_validators_have_empty_pattern() {
+        assert_eq!(
+            &*Operator::ValidateUrlEncoding.pattern(),
+            "",
+            "`@validateUrlEncoding` no lleva patrón"
+        );
+        assert_eq!(
+            &*Operator::ValidateUtf8Encoding.pattern(),
+            "",
+            "`@validateUtf8Encoding` no lleva patrón"
         );
     }
 }
