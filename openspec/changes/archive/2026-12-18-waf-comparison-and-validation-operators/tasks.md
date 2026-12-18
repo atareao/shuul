@@ -41,7 +41,7 @@ Checklist F2c-3, espejo del protocolo SDD+TDD del repo. Cada tarea es verificabl
 
 ## Fase 5 — Verificación y cierre
 
-- [ ] 5.1 `openspec validate waf-comparison-and-validation-operators --strict` limpio.
+- [x] 5.1 `openspec validate waf-comparison-and-validation-operators --strict` limpio.
 - [ ] 5.2 `openspec archive waf-comparison-and-validation-operators` (si el merge de deltas exige rename de escenario, aplicar el patrón de dos pasos de HANDOFF.md).
 - [ ] 5.3 Gates finales completos (todos los de 0.3 + frontend) y `git diff --stat` revisado.
 - [ ] 5.4 Commit gitmoji, push, PR a `develop`, CI verde, merge, borrar rama, cerrar issue #154, actualizar `HANDOFF.md` y archivar `plans/PLAN-001.md` como `PLAN-001-ARCHIVED.md`.
