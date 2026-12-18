@@ -36,7 +36,7 @@ export type ConditionMode = "simple" | "advanced";
  * retirar filas no reasigne el foco ni el identificador de los Inputs ya
  * montados.
  *
- * `operator` es la elección de la fila y sólo admite los siete operadores
+ * `operator` es la elección de la fila y sólo admite los nueve operadores
  * editables: `@truthy` queda fuera porque la colección booleana `is_tor` fija su
  * operador al serializar y su fila no ofrece selector. El valor por defecto de
  * una fila nueva es `@rx`, el mismo que la API asume cuando el campo se omite.
@@ -140,7 +140,7 @@ export function conditionToDraft(condition: Condition): DraftCondition {
 /**
  * El operador editable de una condición recibida, con `@rx` por defecto.
  *
- * El operador recibido se copia tal cual cuando es uno de los siete editables y
+ * El operador recibido se copia tal cual cuando es uno de los nueve editables y
  * cae en `@rx` —el valor por defecto, que es también el que la API asume cuando
  * el campo se omite— cuando falta o cuando vale `@truthy`. `@truthy` es
  * exclusivo de la colección booleana `is_tor`, cuya fila fija su operador al
@@ -156,10 +156,10 @@ function editableOperator(
  * ¿El operador exige un patrón no vacío?
  *
  * Falso **sólo** para `@unconditionalMatch`, cuyo contrato es el patrón vacío
- * —dejar el anterior produciría un `400`—: es el único de los siete editables que
+ * —dejar el anterior produciría un `400`—: es el único de los nueve editables que
  * casa sin comparar contra nada. El resto —`@rx`, `@contains`, `@streq`,
- * `@beginsWith`, `@endsWith` y `@within`— compara contra el patrón y lo exige no
- * vacío, así que lo requiere.
+ * `@beginsWith`, `@endsWith`, `@within`, `@pm` e `@ipMatch`— compara contra el
+ * patrón y lo exige no vacío, así que lo requiere.
  *
  * Vive aquí, en el modelo puro, porque lo consumen los dos lados del editor: el
  * componente para decidir si muestra el campo de patrón y el diálogo para la

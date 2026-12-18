@@ -722,12 +722,14 @@ describe("RuleDialog: el operador fijo de `is_tor`", () => {
 });
 
 // ─── El operador por fila: el catálogo, el patrón oculto y la validación ─────
-// Escenarios del delta `waf-string-operators` (F2c-1): la autoría avanzada elige
-// el operador de **cada fila** entre los siete del catálogo —`@rx` por defecto
-// más los seis operadores de cadena de Coraza—. `is_tor` conserva `@truthy`
-// **fijo** y sin selector; `@unconditionalMatch` **oculta** el campo de patrón y
-// lo envía vacío; y la validación de fila impide guardar mientras alguna fila
-// tenga el patrón vacío **salvo** en `@unconditionalMatch`.
+// Escenarios de los deltas `waf-string-operators` (F2c-1) y
+// `waf-pm-and-ipmatch-operators` (F2c-2): la autoría avanzada elige el operador
+// de **cada fila** entre los nueve del catálogo —`@rx` por defecto, más los seis
+// operadores de cadena de Coraza y los dos nuevos `@pm` e `@ipMatch`—. `is_tor`
+// conserva `@truthy` **fijo** y sin selector; `@unconditionalMatch` **oculta** el
+// campo de patrón y lo envía vacío; y la validación de fila impide guardar
+// mientras alguna fila tenga el patrón vacío **salvo** en
+// `@unconditionalMatch`.
 //
 // Localización de los controles: el `Select` de antd expone el `aria-label` en su
 // `combobox` —verificado empíricamente—, así que el selector de operador de una
@@ -955,12 +957,41 @@ const STREQ_ITEM: Item = {
   ],
 };
 
+/**
+ * Regla en modo avanzado cuyas condiciones persistidas son `@pm` y `@ipMatch`:
+ * dos operadores que la proyección de los 14 campos **no** produce, así que el
+ * diálogo abre en avanzado con la lista sembrada, conservando el operador y el
+ * patrón de cada fila.
+ */
+const PM_IPMATCH_ITEM: Item = {
+  ...WAF_ITEM,
+  transformations: "",
+  user_agent: "",
+  ip_address: "",
+  conditions: [
+    {
+      collection: "user_agent",
+      key: null,
+      transformations: "",
+      operator: "@pm",
+      pattern: "curl wget nikto",
+    },
+    {
+      collection: "ip_address",
+      key: null,
+      transformations: "",
+      operator: "@ipMatch",
+      pattern: "10.0.0.0/8,172.16.0.0/12",
+    },
+  ],
+};
+
 describe("RuleDialog: el operador por fila", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
 
-  it("el operador recibido se refleja en el selector, que ofrece los siete del catálogo", async () => {
+  it("el operador recibido se refleja en el selector, que ofrece los nueve del catálogo", async () => {
     const user = userEvent.setup();
     stubFetch();
 
@@ -986,7 +1017,28 @@ describe("RuleDialog: el operador por fila", () => {
       "@endsWith",
       "@within",
       "@unconditionalMatch",
+      "@pm",
+      "@ipMatch",
     ]);
+  });
+
+  it("una regla con `@pm` y `@ipMatch` abre en avanzado con la lista sembrada", async () => {
+    const user = userEvent.setup();
+    stubFetch();
+
+    renderUpdateDialog(PM_IPMATCH_ITEM);
+    await openConditionsTab(user);
+
+    const rows = conditionRows();
+    expect(rows).toHaveLength(2);
+
+    // La primera fila conserva su operador y su patrón.
+    expect(within(rows[0]).getByText("@pm")).toBeInTheDocument();
+    expect(patternOf(rows[0])).toBe("curl wget nikto");
+
+    // La segunda también.
+    expect(within(rows[1]).getByText("@ipMatch")).toBeInTheDocument();
+    expect(patternOf(rows[1])).toBe("10.0.0.0/8,172.16.0.0/12");
   });
 
   it("una fila nueva trae `@rx` como operador por defecto", async () => {
@@ -1133,6 +1185,48 @@ describe("RuleDialog: el operador por fila", () => {
     ]);
   });
 
+  it("una fila con `@pm` o `@ipMatch` y el patrón vacío impide guardar", async () => {
+    const user = userEvent.setup();
+    const fetchMock = stubFetch();
+
+    // ── `@pm` con el patrón vacío: la fila queda pendiente y no se emite nada ──
+    renderUpdateDialog(ADVANCED_ITEM);
+    await openConditionsTab(user);
+    await chooseOperator(user, conditionRows()[0], "@pm");
+    await user.clear(
+      within(conditionRows()[0]).getByRole("textbox", { name: "Pattern" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Ok" }));
+
+    // `@pm` compara contra el patrón —la lista de palabras—, así que lo exige no
+    // vacío igual que los de cadena: la fila pendiente se señala y no se escribe.
+    await waitFor(() =>
+      expect(within(conditionRows()[0]).getByRole("alert")).toHaveTextContent(
+        "This pattern is required",
+      ),
+    );
+    expect(patchedRuleBodies(fetchMock)).toHaveLength(0);
+    expect(postedRuleBodies(fetchMock)).toHaveLength(0);
+
+    // ── `@ipMatch` con el patrón vacío: mismo contrato ──
+    cleanup();
+    renderUpdateDialog(ADVANCED_ITEM);
+    await openConditionsTab(user);
+    await chooseOperator(user, conditionRows()[0], "@ipMatch");
+    await user.clear(
+      within(conditionRows()[0]).getByRole("textbox", { name: "Pattern" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Ok" }));
+
+    await waitFor(() =>
+      expect(within(conditionRows()[0]).getByRole("alert")).toHaveTextContent(
+        "This pattern is required",
+      ),
+    );
+    expect(patchedRuleBodies(fetchMock)).toHaveLength(0);
+    expect(postedRuleBodies(fetchMock)).toHaveLength(0);
+  });
+
   it("`@contains` viaja con su operador y con el patrón escrito tal cual", async () => {
     const user = userEvent.setup();
     const fetchMock = stubFetch();
@@ -1219,6 +1313,63 @@ describe("RuleDialog: el operador por fila", () => {
         transformations: "",
         operator: "@beginsWith",
         pattern: "/admin",
+      },
+    ]);
+  });
+
+  it("`@pm` y `@ipMatch` viajan con su operador y con el patrón escrito tal cual", async () => {
+    const user = userEvent.setup();
+    const fetchMock = stubFetch();
+
+    // ── `@pm`: la lista de palabras viaja tal cual ──
+    renderUpdateDialog(ADVANCED_ITEM);
+    await openConditionsTab(user);
+    await chooseOperator(user, conditionRows()[0], "@pm");
+
+    // El contrato de `@pm`: el campo de patrón sigue visible y en él se escribe la
+    // lista de palabras separadas por espacios, que viaja verbatim —la
+    // canonización la hace el backend, no el editor—.
+    const pmPattern = within(conditionRows()[0]).getByRole("textbox", {
+      name: "Pattern",
+    });
+    await user.clear(pmPattern);
+    await user.type(pmPattern, "curl wget nikto");
+
+    await user.click(screen.getByRole("button", { name: "Ok" }));
+    await waitFor(() => expect(patchedRuleBodies(fetchMock)).toHaveLength(1));
+
+    expect(patchedRuleBodies(fetchMock)[0].conditions).toEqual([
+      {
+        collection: "request_cookies",
+        key: "PHPSESSID",
+        transformations: "",
+        operator: "@pm",
+        pattern: "curl wget nikto",
+      },
+    ]);
+
+    // ── `@ipMatch`: la lista de direcciones viaja tal cual ──
+    cleanup();
+    renderUpdateDialog(ADVANCED_ITEM);
+    await openConditionsTab(user);
+    await chooseOperator(user, conditionRows()[0], "@ipMatch");
+
+    const ipPattern = within(conditionRows()[0]).getByRole("textbox", {
+      name: "Pattern",
+    });
+    await user.clear(ipPattern);
+    await user.type(ipPattern, "10.0.0.0/8,172.16.0.0/12");
+
+    await user.click(screen.getByRole("button", { name: "Ok" }));
+    await waitFor(() => expect(patchedRuleBodies(fetchMock)).toHaveLength(2));
+
+    expect(patchedRuleBodies(fetchMock)[1].conditions).toEqual([
+      {
+        collection: "request_cookies",
+        key: "PHPSESSID",
+        transformations: "",
+        operator: "@ipMatch",
+        pattern: "10.0.0.0/8,172.16.0.0/12",
       },
     ]);
   });

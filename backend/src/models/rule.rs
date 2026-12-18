@@ -14,12 +14,15 @@ use crate::models::NewRequest;
 use crate::models::condition::{self, Collection, Condition, Operator};
 use crate::models::error::AppError;
 use crate::models::transformation::TransformationPipeline;
+use aho_corasick::AhoCorasick;
 use chrono::{DateTime, Utc};
+use ipnetwork::IpNetwork;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sqlx::{Error, Row, SqliteConnection, SqlitePool, query, sqlite::SqliteRow};
 use std::collections::BTreeMap;
 use std::fmt::Write;
+use std::net::IpAddr;
 use tracing::{debug, error, warn};
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -353,6 +356,31 @@ impl CacheRule {
             // combinación incoherente (operador booleano sobre una colección de
             // texto) no casa. La lectura ya descarta esas filas.
             Operator::Truthy => false,
+            // `@pm`: casa si el valor transformado **contiene alguno** de los
+            // patrones. El autómata ya se construyó —insensible a mayúsculas
+            // ASCII— al compilar la condición: aquí no se compila ni se parte
+            // nada. El patrón **no** se toca; la comparación es la que ignora la
+            // caja.
+            Operator::Pm { matcher, .. } => matcher.is_match(transformed.as_ref()),
+            // `@ipMatch`: el valor transformado, interpretado como dirección IP,
+            // debe pertenecer a alguna de las redes. Un valor que no es una
+            // dirección IP resoluble **no casa** y emite el `debug!` que nombra la
+            // colección, el **valor descartado** y la regla: es el brazo fail-open,
+            // hermano del de la colección ausente (D7).
+            Operator::IpMatch(networks) => transformed.parse::<IpAddr>().map_or_else(
+                |_| {
+                    debug!(
+                        field = condition.collection.field_name(),
+                        key = ?condition.key,
+                        value = %transformed,
+                        rule_id = self.rule.id,
+                        rule_name = %self.rule.name,
+                        "condición no cumplida: el valor no es una dirección IP"
+                    );
+                    false
+                },
+                |ip| networks.iter().any(|network| network.contains(ip)),
+            ),
         };
         if matched && !condition.pipeline.is_empty() {
             // La evidencia usa la clave compuesta `campo[clave]` para las
@@ -450,6 +478,75 @@ impl From<&Condition> for ConditionInput {
     }
 }
 
+/// Construye un operador `@pm` desde su patrón crudo: parte por **espacios en
+/// blanco**, descarta los elementos vacíos y construye el autómata **una sola
+/// vez**, junto a los patrones que reconoce.
+///
+/// Los patrones se guardan junto al autómata porque el autómata **no los
+/// expone**: es la única forma de que [`Operator::pattern`] devuelva el patrón
+/// canónico. El autómata es **insensible a mayúsculas ASCII**, que es la
+/// divergencia deliberada con Coraza (los patrones se conservan tal como se
+/// escribieron; la comparación es la que ignora la caja).
+///
+/// Un patrón que no deje **ningún** elemento se rechaza: un `@pm` sin patrones
+/// casaría nada en unos sitios y todo en otros. Coraza admite los elementos
+/// vacíos; aquí se descartan y el patrón resultante vacío es un error de entrada.
+///
+/// # Errors
+///
+/// Devuelve [`AppError::InvalidInput`] si el patrón no deja ningún elemento o si
+/// el autómata no se puede construir.
+fn pm_from_pattern(collection: Collection, pattern: &str) -> Result<Operator, AppError> {
+    // `split_whitespace` parte por espacios y **no produce elementos vacíos**:
+    // `"curl  wget   nikto"` da tres elementos y `"   "` no da ninguno.
+    let patterns: Vec<String> = pattern.split_whitespace().map(str::to_string).collect();
+    if patterns.is_empty() {
+        return Err(AppError::InvalidInput(format!(
+            "el operador «@pm» de la condición «{}» exige al menos un patrón",
+            collection.field_name()
+        )));
+    }
+    let matcher = AhoCorasick::builder()
+        .ascii_case_insensitive(true)
+        .build(&patterns)
+        .map_err(|error| {
+            AppError::InvalidInput(format!(
+                "el patrón de «@pm» de la condición «{}» no se puede compilar: {error}",
+                collection.field_name()
+            ))
+        })?;
+    Ok(Operator::Pm { patterns, matcher })
+}
+
+/// Construye un operador `@ipMatch` desde su patrón crudo: parte por **comas**,
+/// recorta cada elemento y lo parsea como dirección o rango CIDR.
+///
+/// `ipnetwork` añade la máscara completa (`/32` para IPv4, `/128` para IPv6)
+/// cuando el elemento no la trae, así que `192.168.1.100` se guarda como
+/// `192.168.1.100/32`. La familia se respeta: una red IPv4 nunca casa una
+/// dirección IPv6.
+///
+/// # Errors
+///
+/// Devuelve [`AppError::InvalidInput`] si algún elemento, ya recortado, no es una
+/// dirección ni un rango CIDR —incluido el caso del patrón vacío, que produce un
+/// elemento vacío que no parsea—.
+fn ip_match_from_pattern(collection: Collection, pattern: &str) -> Result<Operator, AppError> {
+    let mut networks = Vec::new();
+    for element in pattern.split(',') {
+        let element = element.trim();
+        let network = element.parse::<IpNetwork>().map_err(|error| {
+            AppError::InvalidInput(format!(
+                "el elemento «{element}» de «@ipMatch» en la condición «{}» no es una \
+                 dirección ni un rango CIDR: {error}",
+                collection.field_name()
+            ))
+        })?;
+        networks.push(network);
+    }
+    Ok(Operator::IpMatch(networks))
+}
+
 /// Valida que el patrón de un operador que lo exige no sea vacío.
 ///
 /// `@rx` y los operadores de cadena de Coraza —`@contains`, `@streq`,
@@ -481,11 +578,14 @@ fn non_empty_string_pattern(
 /// que no conoce los operadores nuevos: la fila se descarta, no se aplica mal.
 /// Se descarta cuando el nombre del operador es desconocido, cuando un operador
 /// de cadena o `@rx` traen patrón **vacío**, cuando `@unconditionalMatch` trae
-/// patrón **no** vacío, cuando `@rx` trae un patrón que no compila, y cuando la
-/// combinación colección/operador es incoherente —`is_tor` con un operador
-/// distinto de `@truthy`, `@truthy` fuera de `is_tor`, `@truthy` con clave o
+/// patrón **no** vacío, cuando `@rx` trae un patrón que no compila, cuando `@pm`
+/// no deja ningún elemento tras partir por espacios o `@ipMatch` trae un
+/// elemento que no parsea como dirección ni rango CIDR, y cuando la combinación
+/// colección/operador es incoherente —`is_tor` con un operador distinto de
+/// `@truthy`, `@truthy` fuera de `is_tor`, `@truthy` con clave o
 /// transformaciones—. Todo descarte emite un `warn!` que nombra la causa.
 #[must_use]
+#[allow(clippy::too_many_lines)]
 fn operator_from_row(
     rule_id: i32,
     collection: Collection,
@@ -584,6 +684,35 @@ fn operator_from_row(
             }
             Some(Operator::UnconditionalMatch)
         },
+        // `@pm` y `@ipMatch` reconstruyen su operador con los **mismos**
+        // constructores que la escritura: una fila cuyo patrón no deje ningún
+        // elemento (`@pm`) o traiga un elemento irresoluble (`@ipMatch`) es
+        // incoherente con su operador y se **descarta** con el diagnóstico que
+        // nombra la causa (fallo seguro, D5).
+        (_, "@pm") => match pm_from_pattern(collection, pattern) {
+            Ok(operator) => Some(operator),
+            Err(error) => {
+                warn!(
+                    rule_id,
+                    collection = %collection_name,
+                    operator = "@pm",
+                    "condición descartada: {error}"
+                );
+                None
+            },
+        },
+        (_, "@ipMatch") => match ip_match_from_pattern(collection, pattern) {
+            Ok(operator) => Some(operator),
+            Err(error) => {
+                warn!(
+                    rule_id,
+                    collection = %collection_name,
+                    operator = "@ipMatch",
+                    "condición descartada: {error}"
+                );
+                None
+            },
+        },
         (_, other) => {
             warn!(
                 rule_id,
@@ -610,11 +739,14 @@ impl ConditionInput {
     /// - la colección debe ser conocida ([`Collection::from_field_name`]);
     /// - la clave es obligatoria exactamente cuando la colección la exige
     ///   ([`Collection::requires_key`]) y no debe venir en caso contrario;
-    /// - para las colecciones de texto el operador es ausente o uno de los siete
+    /// - para las colecciones de texto el operador es ausente o uno de los nueve
     ///   admitidos: `@rx` —cuyo patrón debe compilar con [`Regex::new`]—, los
     ///   cuatro de cadena `@contains`, `@streq`, `@beginsWith` y `@endsWith`
     ///   —patrón **no vacío**, literal—, `@within` —patrón **no vacío**, lista
-    ///   separada por comas— o `@unconditionalMatch` —patrón **vacío**—;
+    ///   separada por comas—, `@unconditionalMatch` —patrón **vacío**—, `@pm`
+    ///   —patrón **no vacío**, lista de patrones separados por espacios— o
+    ///   `@ipMatch` —patrón cuyos elementos, separados por comas, parseen como
+    ///   dirección o rango CIDR—;
     /// - `@truthy` **solo** es válido para `is_tor` —con patrón vacío, sin clave
     ///   y sin transformaciones—; `@truthy` fuera de `is_tor`, cualquier operador
     ///   sobre `is_tor` distinto de `@truthy` y cualquier nombre fuera del
@@ -694,7 +826,10 @@ impl ConditionInput {
 /// - las colecciones de texto admiten ausente o `@rx` —patrón no vacío y
 ///   compilable—, los cuatro de cadena `@contains`, `@streq`, `@beginsWith` y
 ///   `@endsWith` —patrón **no vacío**, literal—, `@within` —patrón **no vacío**,
-///   lista separada por comas— y `@unconditionalMatch` —patrón **vacío**—;
+///   lista separada por comas—, `@unconditionalMatch` —patrón **vacío**—, `@pm`
+///   —patrón no vacío que deje al menos un elemento tras partir por espacios— y
+///   `@ipMatch` —patrón cuyos elementos, recortados, parseen como dirección o
+///   rango CIDR—;
 /// - cualquier nombre fuera del vocabulario se rechaza.
 ///
 /// # Errors
@@ -783,6 +918,8 @@ fn resolve_operator(
             }
             Ok(Operator::UnconditionalMatch)
         },
+        (_, Some("@pm")) => pm_from_pattern(collection, pattern),
+        (_, Some("@ipMatch")) => ip_match_from_pattern(collection, pattern),
         (_, Some(other)) => Err(AppError::InvalidInput(format!(
             "operador no admitido: «{other}»"
         ))),
@@ -1053,16 +1190,18 @@ impl Rule {
     ///
     /// La columna `operator` reconstruye el operador de una colección de texto
     /// —`@rx`, los cuatro de cadena `@contains`/`@streq`/`@beginsWith`/`@endsWith`,
-    /// `@within` y `@unconditionalMatch`— o `@truthy` (solo para `is_tor`). Una
-    /// fila irresoluble se **descarta** con un diagnóstico que la nombra, en vez
-    /// de aplicarse mal: es el fallo seguro frente al rollback a una imagen
-    /// anterior, que no conoce los operadores —ni `@truthy` ni los seis de
-    /// cadena—. Se descarta cuando el operador es desconocido, cuando un operador
-    /// de cadena trae patrón **vacío**, cuando `@unconditionalMatch` trae patrón
-    /// **no** vacío, cuando `@rx` trae un patrón que no compila, o cuando la
-    /// combinación colección/operador es incoherente —`@truthy` en una colección
-    /// de texto, `is_tor` con operador distinto de `@truthy`, o `@truthy` con
-    /// patrón, clave o transformaciones—.
+    /// `@within`, `@unconditionalMatch`, `@pm` y `@ipMatch`— o `@truthy` (solo
+    /// para `is_tor`). Una fila irresoluble se **descarta** con un diagnóstico que
+    /// la nombra, en vez de aplicarse mal: es el fallo seguro frente al rollback a
+    /// una imagen anterior, que no conoce los operadores —ni `@truthy` ni los
+    /// seis de cadena ni `@pm`/`@ipMatch`—. Se descarta cuando el operador es
+    /// desconocido, cuando un operador de cadena trae patrón **vacío**, cuando
+    /// `@unconditionalMatch` trae patrón **no** vacío, cuando `@rx` trae un patrón
+    /// que no compila, cuando `@pm` no deja ningún elemento o `@ipMatch` trae un
+    /// elemento que no parsea, o cuando la combinación colección/operador es
+    /// incoherente —`@truthy` en una colección de texto, `is_tor` con operador
+    /// distinto de `@truthy`, o `@truthy` con patrón, clave o
+    /// transformaciones—.
     ///
     /// Es el criterio compartido por [`Rule::read_conditions`] y
     /// [`Rule::read_conditions_batch`]: una fila irresoluble se descarta con un
@@ -1664,6 +1803,7 @@ mod tests {
     use crate::models::condition::{Collection, Condition, Operator};
     use crate::models::transformation::TransformationPipeline;
     use chrono::Utc;
+    use serial_test::serial;
     use std::borrow::Cow;
     use std::sync::{Arc, Mutex};
 
@@ -1960,6 +2100,7 @@ mod tests {
     /// No se fija el texto literal del mensaje: sólo que nombre el campo y algo
     /// que identifique la regla (su nombre o su id).
     #[test]
+    #[serial]
     fn test_matches_absent_field_emits_debug_diagnostic() {
         let rule = make_rule_with(|r| {
             r.id = 4242;
@@ -1989,6 +2130,7 @@ mod tests {
     /// Guardián: hoy pasa trivialmente (no hay diagnóstico alguno) y debe
     /// seguir pasando tras el refactor.
     #[test]
+    #[serial]
     fn test_matches_legitimate_regex_no_match_emits_no_diagnostic() {
         let rule = make_rule_with(|r| {
             r.id = 4242;
@@ -2140,6 +2282,7 @@ mod tests {
     /// Con la pipeline activa, un campo que la regla restringe y que la petición no
     /// trae sigue sin casar y sigue emitiendo el `debug!` que lo nombra.
     #[test]
+    #[serial]
     fn test_absent_restricted_field_still_fails_and_diagnoses_with_pipeline() {
         let rule = make_rule_with(|r| {
             r.id = 4242;
@@ -2531,6 +2674,7 @@ mod tests {
 
     /// Escenario del delta: «La ausencia del dato es fail-open y diagnostica».
     #[test]
+    #[serial]
     fn test_is_tor_absence_emits_debug_naming_collection_and_rule() {
         let mut rule = make_rule_with_conditions(vec![tor_condition()]);
         rule.rule.id = 4242;
@@ -2692,6 +2836,32 @@ mod tests {
             pipeline: TransformationPipeline::parse(transformations).unwrap_or_default(),
             operator,
         }
+    }
+
+    /// El operador `@pm` con su autómata insensible a mayúsculas ASCII. Espeja lo
+    /// que `resolve_operator` construye en producción.
+    fn pm_operator(patterns: &[&str]) -> Operator {
+        Operator::Pm {
+            patterns: patterns.iter().map(|p| (*p).to_string()).collect(),
+            matcher: aho_corasick::AhoCorasick::builder()
+                .ascii_case_insensitive(true)
+                .build(patterns)
+                .expect("autómata de `@pm`"),
+        }
+    }
+
+    /// El operador `@ipMatch` con sus redes ya parseadas.
+    fn ip_match_operator(networks: &[&str]) -> Operator {
+        Operator::IpMatch(
+            networks
+                .iter()
+                .map(|network| {
+                    network
+                        .parse::<ipnetwork::IpNetwork>()
+                        .expect("red de `@ipMatch`")
+                })
+                .collect(),
+        )
     }
 
     /// 1.2 semántica de `@contains`.
@@ -3247,14 +3417,14 @@ mod tests {
             collection: "ip_address".to_string(),
             key: None,
             transformations: String::new(),
-            operator: Some("@ipMatch".to_string()),
+            operator: Some("@detectSQLi".to_string()),
             pattern: "10.0.0.0/8".to_string(),
         };
 
         let error = input.compile().err();
         assert!(
             matches!(error, Some(AppError::InvalidInput(_))),
-            "`@ipMatch` (F2c-2, fuera de alcance) debe rechazarse con `InvalidInput`; error: {error:?}"
+            "`@detectSQLi` (reservado para F5, fuera de alcance) debe rechazarse con `InvalidInput`; error: {error:?}"
         );
     }
 
@@ -3419,6 +3589,7 @@ mod tests {
     /// `warn!` que nombra la colección y el operador. Se observa con el
     /// subscriber de `capture_debug`, que captura también los eventos `warn!`.
     #[test]
+    #[serial]
     fn test_operator_from_row_discard_emits_warn_diagnostic() {
         let log = capture_debug(|| {
             let empty = operator_from_row(7, Collection::Path, "path", "@rx", "", false, false);
@@ -3429,6 +3600,31 @@ mod tests {
                 uncompilable.is_none(),
                 "«@rx» con patrón no compilable debe descartarse"
             );
+            // `@pm` con un patrón de solo espacios: no deja ningún elemento.
+            let pm_blank = operator_from_row(
+                7,
+                Collection::UserAgent,
+                "user_agent",
+                "@pm",
+                "   ",
+                false,
+                false,
+            );
+            assert!(pm_blank.is_none(), "«@pm» sin patrones debe descartarse");
+            // `@ipMatch` con un elemento irresoluble.
+            let ip_unresolvable = operator_from_row(
+                7,
+                Collection::IpAddress,
+                "ip_address",
+                "@ipMatch",
+                "10.0.0.0/8,192.168.999.999",
+                false,
+                false,
+            );
+            assert!(
+                ip_unresolvable.is_none(),
+                "«@ipMatch» con un elemento irresoluble debe descartarse"
+            );
         });
 
         assert!(
@@ -3438,6 +3634,14 @@ mod tests {
         assert!(
             log.contains("query"),
             "el diagnóstico del patrón no compilable debe nombrar la colección; log: {log:?}"
+        );
+        assert!(
+            log.contains("user_agent") && log.contains("@pm"),
+            "el diagnóstico de «@pm» debe nombrar la colección y el operador; log: {log:?}"
+        );
+        assert!(
+            log.contains("ip_address") && log.contains("@ipMatch"),
+            "el diagnóstico de «@ipMatch» debe nombrar la colección y el operador; log: {log:?}"
         );
     }
 
@@ -3478,6 +3682,310 @@ mod tests {
         assert!(
             by_extension.matches(&make_request_with(|q| q.extension = Some("exe".to_string()))),
             "un operador de cadena debe funcionar sobre `request_extension`"
+        );
+    }
+
+    // ── F2c-2: operadores `@pm` y `@ipMatch` ──
+
+    /// 1.2.1 `@pm` casa cuando el valor contiene **alguno** de sus patrones y no
+    /// casa cuando no contiene ninguno; la comparación no distingue mayúsculas.
+    #[test]
+    fn test_pm_operator_matches_when_the_value_contains_any_pattern() {
+        let rule = make_rule_with_conditions(vec![string_condition(
+            Collection::UserAgent,
+            None,
+            "",
+            pm_operator(&["curl", "wget", "nikto"]),
+        )]);
+
+        for value in ["curl/8.4.0", "Wget/1.21", "NIKTO/2.1.6"] {
+            let request = make_request_with(|q| q.user_agent = Some(value.to_string()));
+            assert!(
+                rule.matches(&request),
+                "`@pm` debe casar «{value}», que contiene uno de los patrones"
+            );
+        }
+
+        let absent = make_request_with(|q| q.user_agent = Some("Mozilla/5.0".to_string()));
+        assert!(
+            !rule.matches(&absent),
+            "`@pm` no debe casar un valor que no contiene ningún patrón"
+        );
+    }
+
+    /// 1.2.2 `@ipMatch` casa con una dirección dentro de un rango, casa la
+    /// dirección exacta sin máscara y **no** casa una dirección fuera de todos
+    /// los rangos ni una de familia distinta ni un valor que no es una IP.
+    #[test]
+    fn test_ipmatch_operator_matches_an_address_inside_a_network() {
+        let rule = make_rule_with_conditions(vec![string_condition(
+            Collection::IpAddress,
+            None,
+            "",
+            ip_match_operator(&["10.0.0.0/8", "192.168.1.100"]),
+        )]);
+
+        for value in ["10.1.2.3", "192.168.1.100"] {
+            let request = make_request_with(|q| q.ip_address = Some(value.to_string()));
+            assert!(rule.matches(&request), "`@ipMatch` debe casar «{value}»");
+        }
+
+        for value in ["11.0.0.1", "2001:db8::1", "::ffff:10.1.2.3", "no-es-una-ip"] {
+            let request = make_request_with(|q| q.ip_address = Some(value.to_string()));
+            assert!(
+                !rule.matches(&request),
+                "`@ipMatch` no debe casar «{value}»"
+            );
+        }
+    }
+
+    /// 1.2.3 contrato de evidencia: los dos operadores anotan el valor
+    /// **transformado** bajo la clave de la colección **solo** cuando la
+    /// condición casa **y** la pipeline no está vacía.
+    #[test]
+    fn test_pm_and_ipmatch_evidence_contract() {
+        // Con pipeline no vacía y valor que casa: se anota el transformado.
+        let pm = make_rule_with_conditions(vec![string_condition(
+            Collection::UserAgent,
+            None,
+            "lowercase",
+            pm_operator(&["curl"]),
+        )]);
+        let outcome = pm.evaluate(&make_request_with(|q| {
+            q.user_agent = Some("CURL/8.4.0".to_string());
+        }));
+        assert!(
+            outcome.matched,
+            "`@pm` con `t:lowercase` debe casar «CURL/8.4.0»"
+        );
+        let evidence = outcome
+            .evidence
+            .expect("con pipeline no vacía debe haber evidencia");
+        assert_eq!(
+            evidence.get("user_agent").map(String::as_str),
+            Some("curl/8.4.0"),
+            "la evidencia anota el valor **transformado**"
+        );
+
+        // Con pipeline vacía no se anota nada.
+        let ip_match = make_rule_with_conditions(vec![string_condition(
+            Collection::IpAddress,
+            None,
+            "",
+            ip_match_operator(&["10.0.0.0/8"]),
+        )]);
+        let outcome = ip_match.evaluate(&make_request_with(|q| {
+            q.ip_address = Some("10.1.2.3".to_string());
+        }));
+        assert!(outcome.matched, "`@ipMatch` debe casar «10.1.2.3»");
+        assert!(
+            outcome.evidence.is_none(),
+            "con la pipeline vacía la evidencia no se toca: {:?}",
+            outcome.evidence
+        );
+    }
+
+    /// 1.2.4 la colección ausente no casa con ninguno de los dos operadores y
+    /// emite el `debug!` que la nombra.
+    #[test]
+    #[serial]
+    fn test_pm_and_ipmatch_do_not_match_an_absent_collection() {
+        for operator in [pm_operator(&["curl"]), ip_match_operator(&["10.0.0.0/8"])] {
+            let mut rule = make_rule_with_conditions(vec![string_condition(
+                Collection::UserAgent,
+                None,
+                "",
+                operator,
+            )]);
+            rule.rule.id = 7777;
+            rule.rule.name = "regla-pm-ausente".to_string();
+
+            let request = make_request_with(|q| q.user_agent = None);
+            let log = capture_debug(|| {
+                assert!(!rule.matches(&request), "una colección ausente no casa");
+            });
+
+            assert!(
+                log.contains("user_agent"),
+                "el diagnóstico debe nombrar la colección; log: {log:?}"
+            );
+            assert!(
+                log.contains("regla-pm-ausente") || log.contains("7777"),
+                "el diagnóstico debe identificar la regla; log: {log:?}"
+            );
+        }
+    }
+
+    /// 1.3.1 `@pm` con una lista de palabras se acepta; el patrón vacío y el de
+    /// solo espacios se rechazan con `InvalidInput`.
+    #[test]
+    fn test_compile_accepts_pm_with_a_word_list_and_rejects_an_empty_one() {
+        let accepted = ConditionInput {
+            collection: "user_agent".to_string(),
+            key: None,
+            transformations: String::new(),
+            operator: Some("@pm".to_string()),
+            pattern: "curl wget nikto".to_string(),
+        };
+        let compiled = accepted.compile();
+        assert!(
+            compiled.is_ok(),
+            "`@pm` con una lista de palabras debe compilarse; error: {:?}",
+            compiled.err()
+        );
+        let condition = compiled.expect("compilada arriba");
+        assert_eq!(
+            condition.operator.name(),
+            "@pm",
+            "el operador compilado debe ser `@pm`"
+        );
+
+        for pattern in ["", "   ", "\t"] {
+            let rejected = ConditionInput {
+                pattern: pattern.to_string(),
+                ..accepted.clone()
+            };
+            let error = rejected.compile().err();
+            assert!(
+                matches!(error, Some(AppError::InvalidInput(_))),
+                "`@pm` con el patrón {pattern:?} debe rechazarse con `InvalidInput`; error: {error:?}"
+            );
+        }
+    }
+
+    /// 1.3.2 `@ipMatch` con direcciones y rangos se acepta; un elemento
+    /// irresoluble, un elemento vacío y el patrón vacío se rechazan con
+    /// `InvalidInput`.
+    #[test]
+    fn test_compile_accepts_ipmatch_and_rejects_unresolvable_elements() {
+        let accepted = ConditionInput {
+            collection: "ip_address".to_string(),
+            key: None,
+            transformations: String::new(),
+            operator: Some("@ipMatch".to_string()),
+            pattern: "10.0.0.0/8, 192.168.1.100, 2001:db8::/32".to_string(),
+        };
+        let compiled = accepted.compile();
+        assert!(
+            compiled.is_ok(),
+            "`@ipMatch` con direcciones y rangos debe compilarse; error: {:?}",
+            compiled.err()
+        );
+        assert_eq!(
+            compiled.expect("compilada arriba").operator.name(),
+            "@ipMatch",
+            "el operador compilado debe ser `@ipMatch`"
+        );
+
+        for pattern in [
+            "192.168.999.999",
+            "10.0.0.0/8,,172.16.0.0/12",
+            "",
+            "10.0.0.0/8,no-es-una-ip",
+        ] {
+            let rejected = ConditionInput {
+                pattern: pattern.to_string(),
+                ..accepted.clone()
+            };
+            let error = rejected.compile().err();
+            assert!(
+                matches!(error, Some(AppError::InvalidInput(_))),
+                "`@ipMatch` con el patrón {pattern:?} debe rechazarse con `InvalidInput`; error: {error:?}"
+            );
+        }
+    }
+
+    /// 1.3.3 `@pm` y `@ipMatch` sobre la colección booleana `is_tor` se rechazan.
+    #[test]
+    fn test_compile_rejects_pm_and_ipmatch_on_is_tor() {
+        for (operator, pattern) in [("@pm", "curl"), ("@ipMatch", "10.0.0.0/8")] {
+            let input = ConditionInput {
+                collection: "is_tor".to_string(),
+                key: None,
+                transformations: String::new(),
+                operator: Some(operator.to_string()),
+                pattern: pattern.to_string(),
+            };
+            let error = input.compile().err();
+            assert!(
+                matches!(error, Some(AppError::InvalidInput(_))),
+                "«{operator}» sobre `is_tor` debe rechazarse con `InvalidInput`; error: {error:?}"
+            );
+        }
+    }
+
+    /// 1.2.5 el modo simple no puede producir `@pm` ni `@ipMatch`: la proyección
+    /// de los 14 campos y de la columna `is_tor` sigue dando solo `@rx` y
+    /// `@truthy`.
+    #[test]
+    fn test_simple_mode_never_produces_pm_or_ipmatch() {
+        use crate::templates::all_rule_templates;
+
+        for template in &all_rule_templates() {
+            let mut rule = make_rule(None).rule;
+            rule.id = 0;
+            rule.ip_address = template.ip_address.clone();
+            rule.protocol = template.protocol.clone();
+            rule.fqdn = template.fqdn.clone();
+            rule.path = template.path.clone();
+            rule.query = template.query.clone();
+            rule.city_name = template.city_name.clone();
+            rule.country_name = template.country_name.clone();
+            rule.country_code = template.country_code.clone();
+            rule.user_agent = template.user_agent.clone();
+            rule.method = template.method.clone();
+            rule.referer = template.referer.clone();
+            rule.content_type = template.content_type.clone();
+            rule.accept_language = template.accept_language.clone();
+            rule.x_request_id = template.x_request_id.clone();
+
+            let pipeline =
+                TransformationPipeline::parse(&template.transformations).unwrap_or_default();
+            for condition in condition::project(&rule, &pipeline) {
+                assert!(
+                    !matches!(
+                        condition.operator,
+                        Operator::Pm { .. } | Operator::IpMatch(_)
+                    ),
+                    "«{}»: el modo simple no puede proyectar «{}»",
+                    template.name,
+                    condition.operator.name()
+                );
+            }
+        }
+    }
+
+    /// Escenario (rule-matching/spec): «`@ipMatch` no casa un valor que no es una
+    /// dirección». El diagnóstico debe nombrar la colección **y el valor
+    /// descartado** —es el cambio de comportamiento frente al regex, que casaba
+    /// valores como `192.168.999.999`—.
+    #[test]
+    #[serial]
+    fn test_ipmatch_non_ip_value_emits_debug_naming_the_value() {
+        let mut rule = make_rule_with_conditions(vec![string_condition(
+            Collection::IpAddress,
+            None,
+            "",
+            ip_match_operator(&["192.168.0.0/16"]),
+        )]);
+        rule.rule.id = 5150;
+        rule.rule.name = "regla-ipmatch-valor".to_string();
+
+        let request = make_request_with(|q| q.ip_address = Some("192.168.999.999".to_string()));
+        let log = capture_debug(|| {
+            assert!(
+                !rule.matches(&request),
+                "«192.168.999.999» no es una dirección IP resoluble: no debe casar"
+            );
+        });
+
+        assert!(
+            log.contains("ip_address"),
+            "el diagnóstico debe nombrar la colección; log: {log:?}"
+        );
+        assert!(
+            log.contains("192.168.999.999"),
+            "el diagnóstico debe nombrar el valor descartado; log: {log:?}"
         );
     }
 }

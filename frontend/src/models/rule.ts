@@ -135,11 +135,14 @@ export function collectionRequiresKey(collection: Collection): boolean {
 }
 
 /**
- * Los ocho nombres canónicos de operador que la API admite en
+ * Los diez nombres canónicos de operador que la API admite en
  * `conditions[].operator`.
  *
- * Siete de ellos son **editables** —el regex histórico `@rx` y los seis
- * operadores de cadena de Coraza— y el octavo, `@truthy`, es el operador **fijo**
+ * Nueve de ellos son **editables** —el regex histórico `@rx`, los seis
+ * operadores de cadena de Coraza y los dos de F2c-2: `@pm`, que busca cualquiera
+ * de una lista de patrones separados por espacios sin distinguir mayúsculas, e
+ * `@ipMatch`, que comprueba si el valor es una dirección IP dentro de alguna de
+ * las redes separadas por comas— y el décimo, `@truthy`, es el operador **fijo**
  * de la colección booleana `is_tor`: no es una elección, sino la única forma de
  * decir «el booleano es verdadero». El tipo es la unión literal, no `string`,
  * para que el compilador vigile el catálogo y el editor: un operador inventado no
@@ -153,10 +156,12 @@ export type ConditionOperator =
   | "@endsWith"
   | "@within"
   | "@unconditionalMatch"
+  | "@pm"
+  | "@ipMatch"
   | "@truthy";
 
 /**
- * El operador de una fila del editor: los siete editables, sin `@truthy`.
+ * El operador de una fila del editor: los nueve editables, sin `@truthy`.
  *
  * La booleana `is_tor` fija su operador al serializar y su fila no ofrece
  * selector, así que el borrador de una fila nunca elige `@truthy`.
@@ -164,12 +169,15 @@ export type ConditionOperator =
 export type EditableConditionOperator = Exclude<ConditionOperator, "@truthy">;
 
 /**
- * Los siete operadores editables, con `@rx` primero.
+ * Los nueve operadores editables, con `@rx` primero.
  *
- * Es el catálogo del selector de operador del editor —`@rx` por defecto más los
- * seis operadores de cadena de Coraza—, declarado en el mismo estilo que
- * `CONDITION_COLLECTIONS`: un orden estable y predecible. `@truthy` **no**
- * aparece: la fila `is_tor` lo fija sin ofrecer elección.
+ * Es el catálogo del selector de operador del editor —`@rx` por defecto, los
+ * seis operadores de cadena de Coraza y los dos de F2c-2—, declarado en el mismo
+ * estilo que `CONDITION_COLLECTIONS`: un orden estable y predecible. `@pm`
+ * compara contra una lista de palabras separadas por espacios sin distinguir
+ * mayúsculas, e `@ipMatch` contra una lista de direcciones y rangos CIDR
+ * separados por comas. `@truthy` **no** aparece: la fila `is_tor` lo fija sin
+ * ofrecer elección.
  */
 export const CONDITION_OPERATORS: readonly EditableConditionOperator[] = [
   "@rx",
@@ -179,6 +187,8 @@ export const CONDITION_OPERATORS: readonly EditableConditionOperator[] = [
   "@endsWith",
   "@within",
   "@unconditionalMatch",
+  "@pm",
+  "@ipMatch",
 ];
 
 /**

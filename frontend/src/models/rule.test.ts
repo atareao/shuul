@@ -252,13 +252,14 @@ describe("los catálogos de colecciones", () => {
 
 // ─── Operadores: el catálogo editable y la neutralidad del modo simple ───────
 // F2c-1 abre el vocabulario de operadores con los seis operadores de cadena de
-// Coraza. El editor ofrece **siete** —`@rx` por defecto más los seis nuevos— y
-// `@truthy` queda fuera: es el operador **fijo** de la colección booleana
-// `is_tor`, no una elección. El modo simple, en cambio, no cambia: `project()`
-// compila siempre `@rx` —y `@truthy` para la columna `is_tor`—, así que ninguna
-// regla proyectada desde los 14 campos alcanza un operador de cadena.
+// Coraza y F2c-2 lo cierra con `@pm` e `@ipMatch`. El editor ofrece **nueve**
+// —`@rx` por defecto más los seis de cadena y los dos nuevos— y `@truthy` queda
+// fuera: es el operador **fijo** de la colección booleana `is_tor`, no una
+// elección. El modo simple, en cambio, no cambia: `project()` compila siempre
+// `@rx` —y `@truthy` para la columna `is_tor`—, así que ninguna regla proyectada
+// desde los 14 campos alcanza un operador de cadena ni los dos nuevos.
 describe("los catálogos de operadores", () => {
-  it("CONDITION_OPERATORS son los siete editables, con `@rx` primero y sin `@truthy`", () => {
+  it("CONDITION_OPERATORS son los nueve editables, con `@rx` primero y sin `@truthy`", () => {
     const expected: readonly ConditionOperator[] = [
       "@rx",
       "@contains",
@@ -267,15 +268,19 @@ describe("los catálogos de operadores", () => {
       "@endsWith",
       "@within",
       "@unconditionalMatch",
+      "@pm",
+      "@ipMatch",
     ];
 
     expect([...CONDITION_OPERATORS]).toEqual([...expected]);
-    expect(CONDITION_OPERATORS).toHaveLength(7);
-    expect(new Set(CONDITION_OPERATORS).size).toBe(7);
+    expect(CONDITION_OPERATORS).toHaveLength(9);
+    expect(new Set(CONDITION_OPERATORS).size).toBe(9);
 
     // `@truthy` no es una elección del editor: la fila `is_tor` lo fija.
     const catalog: readonly string[] = CONDITION_OPERATORS;
     expect(catalog).not.toContain("@truthy");
+    expect(catalog).toContain("@pm");
+    expect(catalog).toContain("@ipMatch");
   });
 });
 
@@ -398,7 +403,7 @@ describe("projectConditions", () => {
     ]);
   });
 
-  it("con los 14 campos rellenos y `is_tor` activo produce sólo `@rx` y `@truthy`: ningún operador de cadena", () => {
+  it("con los 14 campos rellenos y `is_tor` activo produce sólo `@rx` y `@truthy`: ningún operador no proyectable", () => {
     // Los 14 campos rellenos, con un patrón distinto en cada uno para que ninguna
     // condición pueda confundirse con otra.
     const rule: ProjectableFields = {
@@ -429,19 +434,22 @@ describe("projectConditions", () => {
       "@truthy",
     ]);
 
-    // Y ninguna lleva un operador de cadena: la proyección no los alcanza.
-    const stringOperators: readonly string[] = [
+    // Y ninguna lleva un operador de cadena ni los dos de F2c-2: la proyección
+    // no los alcanza.
+    const nonProjectedOperators: readonly string[] = [
       "@contains",
       "@streq",
       "@beginsWith",
       "@endsWith",
       "@within",
       "@unconditionalMatch",
+      "@pm",
+      "@ipMatch",
     ];
     const operators: readonly string[] = conditions.map(
       (condition) => condition.operator ?? "",
     );
-    for (const operator of stringOperators) {
+    for (const operator of nonProjectedOperators) {
       expect(operators).not.toContain(operator);
     }
   });

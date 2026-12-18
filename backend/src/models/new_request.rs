@@ -59,23 +59,19 @@ impl NewRequest {
     /// extracción que usa [`NewRequest::from_request`].
     pub fn derive_path_collections(&mut self) {
         // Argumentos del query string, crudos (sin decodificar).
-        self.query_args = self
-            .query
-            .as_deref()
-            .map(|query| {
-                let mut args = BTreeMap::new();
-                for part in query.split('&') {
-                    if let Some((name, value)) = part.split_once('=') {
-                        let name = name.trim();
-                        let value = value.trim();
-                        if !name.is_empty() && !value.is_empty() {
-                            args.insert(name.to_string(), value.to_string());
-                        }
+        self.query_args = self.query.as_deref().map_or_else(BTreeMap::new, |query| {
+            let mut args = BTreeMap::new();
+            for part in query.split('&') {
+                if let Some((name, value)) = part.split_once('=') {
+                    let name = name.trim();
+                    let value = value.trim();
+                    if !name.is_empty() && !value.is_empty() {
+                        args.insert(name.to_string(), value.to_string());
                     }
                 }
-                args
-            })
-            .unwrap_or_default();
+            }
+            args
+        });
 
         // Último segmento no vacío del path.
         self.basename = self
@@ -316,6 +312,7 @@ impl NewRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serial_test::serial;
     use std::sync::{Arc, Mutex};
 
     /// Helper to build HTTP headers for testing.
@@ -509,6 +506,7 @@ mod tests {
     /// Escenario: Un valor que no es una dirección.
     /// `ip_address == None` y el diagnóstico nombra el valor descartado.
     #[test]
+    #[serial]
     fn test_forwarded_for_invalid_value_yields_none_and_diagnoses() {
         let headers = headers_with_forwarded_for(Some("no-soy-una-direccion"));
 
@@ -527,6 +525,7 @@ mod tests {
     /// Escenario: Una cadena cuya cola no es una dirección.
     /// `ip_address == None` y el diagnóstico nombra el valor descartado.
     #[test]
+    #[serial]
     fn test_forwarded_for_chain_with_invalid_tail_yields_none_and_diagnoses() {
         let headers = headers_with_forwarded_for(Some("192.0.2.1, no-soy-una-direccion"));
 
@@ -556,6 +555,7 @@ mod tests {
     /// Escenario: Cabecera ausente.
     /// `None` y sin diagnóstico. Guardián: hoy pasa.
     #[test]
+    #[serial]
     fn test_forwarded_for_absent_yields_none_without_diagnostic() {
         let headers = headers_with_forwarded_for(None);
 
@@ -574,6 +574,7 @@ mod tests {
     /// Escenario: Cabecera vacía.
     /// `None` y sin diagnóstico. Guardián: hoy pasa.
     #[test]
+    #[serial]
     fn test_forwarded_for_empty_yields_none_without_diagnostic() {
         let headers = headers_with_forwarded_for(Some(""));
 
@@ -690,6 +691,7 @@ mod tests {
     /// elemento de la cadena—, así que `country_code` se rellena y el `GeoIP` no
     /// emite el diagnóstico de sintaxis que emite al recibir la cadena entera.
     #[test]
+    #[serial]
     fn test_chain_with_geoip_consults_the_resolved_address() {
         let geoip = require_geoip_service();
         let headers = headers_with_forwarded_for(Some("192.0.2.1, 8.8.8.8"));
@@ -741,6 +743,7 @@ mod tests {
     /// resuelta; el único diagnóstico es el del resolvedor, que nombra el valor
     /// descartado, y ningún consumidor emite un diagnóstico de sintaxis.
     #[test]
+    #[serial]
     fn test_unresolvable_address_does_not_consult_geoip_nor_tor() {
         let geoip = require_geoip_service();
         let tor = TorService::new();
