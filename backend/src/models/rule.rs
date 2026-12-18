@@ -262,6 +262,7 @@ impl CacheRule {
     /// [`TransformationPipeline::apply`] devuelve
     /// [`std::borrow::Cow::Borrowed`] y `evidence` no se toca: el matcheo queda
     /// byte a byte como estaba.
+    #[allow(clippy::too_many_lines)]
     fn condition_matches(
         &self,
         condition: &Condition,
@@ -355,15 +356,120 @@ impl CacheRule {
             // `@truthy` solo es válido para `is_tor`, que se resolvió arriba: una
             // combinación incoherente (operador booleano sobre una colección de
             // texto) no casa. La lectura ya descarta esas filas.
-            Operator::Truthy
-            | Operator::Gt(_)
-            | Operator::Ge(_)
-            | Operator::Lt(_)
-            | Operator::Le(_)
-            | Operator::Eq(_)
-            | Operator::ValidateByteRange(_)
-            | Operator::ValidateUrlEncoding
-            | Operator::ValidateUtf8Encoding => false,
+            Operator::Truthy | Operator::ValidateUtf8Encoding => false,
+            // ── F2c-3: comparadores numéricos ──
+            // Parseo estricto i64 del valor transformado (recortado).
+            // Si el valor no es un entero válido → no casa + debug! (fail-safe,
+            // coherente con @ipMatch y el resto del motor).
+            Operator::Gt(threshold) => transformed.trim().parse::<i64>().map_or_else(
+                |_| {
+                    debug!(
+                        field = condition.collection.field_name(),
+                        key = ?condition.key,
+                        value = %transformed,
+                        rule_id = self.rule.id,
+                        rule_name = %self.rule.name,
+                        "condición no cumplida: el valor no es un entero válido para @gt"
+                    );
+                    false
+                },
+                |val| val > *threshold,
+            ),
+            Operator::Ge(threshold) => transformed.trim().parse::<i64>().map_or_else(
+                |_| {
+                    debug!(
+                        field = condition.collection.field_name(),
+                        key = ?condition.key,
+                        value = %transformed,
+                        rule_id = self.rule.id,
+                        rule_name = %self.rule.name,
+                        "condición no cumplida: el valor no es un entero válido para @ge"
+                    );
+                    false
+                },
+                |val| val >= *threshold,
+            ),
+            Operator::Lt(threshold) => transformed.trim().parse::<i64>().map_or_else(
+                |_| {
+                    debug!(
+                        field = condition.collection.field_name(),
+                        key = ?condition.key,
+                        value = %transformed,
+                        rule_id = self.rule.id,
+                        rule_name = %self.rule.name,
+                        "condición no cumplida: el valor no es un entero válido para @lt"
+                    );
+                    false
+                },
+                |val| val < *threshold,
+            ),
+            Operator::Le(threshold) => transformed.trim().parse::<i64>().map_or_else(
+                |_| {
+                    debug!(
+                        field = condition.collection.field_name(),
+                        key = ?condition.key,
+                        value = %transformed,
+                        rule_id = self.rule.id,
+                        rule_name = %self.rule.name,
+                        "condición no cumplida: el valor no es un entero válido para @le"
+                    );
+                    false
+                },
+                |val| val <= *threshold,
+            ),
+            Operator::Eq(threshold) => transformed.trim().parse::<i64>().map_or_else(
+                |_| {
+                    debug!(
+                        field = condition.collection.field_name(),
+                        key = ?condition.key,
+                        value = %transformed,
+                        rule_id = self.rule.id,
+                        rule_name = %self.rule.name,
+                        "condición no cumplida: el valor no es un entero válido para @eq"
+                    );
+                    false
+                },
+                |val| val == *threshold,
+            ),
+            // ── F2c-3: validadores de formato ──
+            Operator::ValidateByteRange(ranges) => {
+                let bytes = transformed.as_bytes();
+                let mut any_outside = false;
+                for byte in bytes {
+                    let in_range = ranges
+                        .iter()
+                        .any(|(min, max)| *byte >= *min && *byte <= *max);
+                    if !in_range {
+                        any_outside = true;
+                        break;
+                    }
+                }
+                any_outside
+            },
+            Operator::ValidateUrlEncoding => {
+                let bytes = transformed.as_bytes();
+                let mut malformed = false;
+                let mut i = 0;
+                while i < bytes.len() {
+                    if bytes[i] == b'%' {
+                        if i + 2 >= bytes.len() {
+                            malformed = true;
+                            break;
+                        }
+                        let c1 = bytes[i + 1];
+                        let c2 = bytes[i + 2];
+                        let is_hex = |c: u8| c.is_ascii_hexdigit();
+                        if !is_hex(c1) || !is_hex(c2) {
+                            malformed = true;
+                            break;
+                        }
+                        i += 3;
+                    } else {
+                        i += 1;
+                    }
+                }
+                malformed
+            },
             // `@pm`: casa si el valor transformado **contiene alguno** de los
             // patrones. El autómata ya se construyó —insensible a mayúsculas
             // ASCII— al compilar la condición: aquí no se compila ni se parte
@@ -721,6 +827,64 @@ fn operator_from_row(
                 None
             },
         },
+        // ── F2c-3: comparadores numéricos ──
+        (_, "@gt" | "@ge" | "@lt" | "@le" | "@eq") => {
+            match parse_comparator_pattern(collection, pattern, operator_name) {
+                Ok(value) => Some(match operator_name {
+                    "@gt" => Operator::Gt(value),
+                    "@ge" => Operator::Ge(value),
+                    "@lt" => Operator::Lt(value),
+                    "@le" => Operator::Le(value),
+                    _ => Operator::Eq(value),
+                }),
+                Err(error) => {
+                    warn!(
+                        rule_id,
+                        collection = %collection_name,
+                        operator = %operator_name,
+                        "condición descartada: {error}"
+                    );
+                    None
+                },
+            }
+        },
+        // ── F2c-3: validadores de formato ──
+        (_, "@validateByteRange") => match validate_byte_range_from_pattern(collection, pattern) {
+            Ok(operator) => Some(operator),
+            Err(error) => {
+                warn!(
+                    rule_id,
+                    collection = %collection_name,
+                    operator = "@validateByteRange",
+                    "condición descartada: {error}"
+                );
+                None
+            },
+        },
+        (_, "@validateUrlEncoding") => {
+            if !pattern.is_empty() {
+                warn!(
+                    rule_id,
+                    collection = %collection_name,
+                    operator = "@validateUrlEncoding",
+                    "condición descartada: el operador «@validateUrlEncoding» exige patrón vacío"
+                );
+                return None;
+            }
+            Some(Operator::ValidateUrlEncoding)
+        },
+        (_, "@validateUtf8Encoding") => {
+            if !pattern.is_empty() {
+                warn!(
+                    rule_id,
+                    collection = %collection_name,
+                    operator = "@validateUtf8Encoding",
+                    "condición descartada: el operador «@validateUtf8Encoding» exige patrón vacío"
+                );
+                return None;
+            }
+            Some(Operator::ValidateUtf8Encoding)
+        },
         (_, other) => {
             warn!(
                 rule_id,
@@ -844,6 +1008,83 @@ impl ConditionInput {
 ///
 /// Devuelve [`AppError::InvalidInput`] —que la API traduce a `400 Bad Request`—
 /// cuando la combinación de operador, colección y patrón no es válida.
+/// Constructor de operador `@validateByteRange` desde patrón crudo."""
+fn validate_byte_range_from_pattern(
+    collection: Collection,
+    pattern: &str,
+) -> Result<Operator, AppError> {
+    let trimmed = pattern.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput(format!(
+            "el operador «@validateByteRange» de la condición «{}» exige al menos un byte o rango",
+            collection.field_name()
+        )));
+    }
+    let mut ranges = Vec::new();
+    for token in trimmed.split(',') {
+        let token = token.trim();
+        if token.is_empty() {
+            return Err(AppError::InvalidInput(format!(
+                "token vacío en «@validateByteRange» de la condición «{}»",
+                collection.field_name()
+            )));
+        }
+        let (min, max) = if let Some((min_str, max_str)) = token.split_once('-') {
+            let min = min_str.trim().parse::<u8>().map_err(|_| {
+                AppError::InvalidInput(format!(
+                    "el valor «{min_str}» en el token «{token}» de «@validateByteRange» en la condición «{}» no es un byte válido (0-255)",
+                    collection.field_name()
+                ))
+            })?;
+            let max = max_str.trim().parse::<u8>().map_err(|_| {
+                AppError::InvalidInput(format!(
+                    "el valor «{max_str}» en el token «{token}» de «@validateByteRange» en la condición «{}» no es un byte válido (0-255)",
+                    collection.field_name()
+                ))
+            })?;
+            if min > max {
+                return Err(AppError::InvalidInput(format!(
+                    "el rango «{min}-{max}» en «@validateByteRange» de la condición «{}» tiene min > max",
+                    collection.field_name()
+                )));
+            }
+            (min, max)
+        } else {
+            let byte = token.parse::<u8>().map_err(|_| {
+                AppError::InvalidInput(format!(
+                    "el token «{token}» en «@validateByteRange» de la condición «{}» no es un byte válido (0-255) ni un rango min-max",
+                    collection.field_name()
+                ))
+            })?;
+            (byte, byte)
+        };
+        ranges.push((min, max));
+    }
+    Ok(Operator::ValidateByteRange(ranges))
+}
+
+/// Parseo estricto de un patrón entero para comparadores numéricos.
+/// Espacios recortados, signo opcional, solo dígitos, sin overflow i64.
+fn parse_comparator_pattern(
+    collection: Collection,
+    pattern: &str,
+    operator_name: &str,
+) -> Result<i64, AppError> {
+    let trimmed = pattern.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput(format!(
+            "el operador «{operator_name}» de la condición «{}» exige un patrón entero",
+            collection.field_name()
+        )));
+    }
+    trimmed.parse::<i64>().map_err(|_| {
+        AppError::InvalidInput(format!(
+            "el patrón «{trimmed}» de «{operator_name}» en la condición «{}» no es un entero válido",
+            collection.field_name()
+        ))
+    })
+}
+
 fn resolve_operator(
     collection: Collection,
     operator: Option<&str>,
@@ -928,6 +1169,30 @@ fn resolve_operator(
         },
         (_, Some("@pm")) => pm_from_pattern(collection, pattern),
         (_, Some("@ipMatch")) => ip_match_from_pattern(collection, pattern),
+        (_, Some("@gt")) => parse_comparator_pattern(collection, pattern, "@gt").map(Operator::Gt),
+        (_, Some("@ge")) => parse_comparator_pattern(collection, pattern, "@ge").map(Operator::Ge),
+        (_, Some("@lt")) => parse_comparator_pattern(collection, pattern, "@lt").map(Operator::Lt),
+        (_, Some("@le")) => parse_comparator_pattern(collection, pattern, "@le").map(Operator::Le),
+        (_, Some("@eq")) => parse_comparator_pattern(collection, pattern, "@eq").map(Operator::Eq),
+        (_, Some("@validateByteRange")) => validate_byte_range_from_pattern(collection, pattern),
+        (_, Some("@validateUrlEncoding")) => {
+            if !pattern.is_empty() {
+                return Err(AppError::InvalidInput(format!(
+                    "el operador «@validateUrlEncoding» de la condición «{}» no admite patrón",
+                    collection.field_name()
+                )));
+            }
+            Ok(Operator::ValidateUrlEncoding)
+        },
+        (_, Some("@validateUtf8Encoding")) => {
+            if !pattern.is_empty() {
+                return Err(AppError::InvalidInput(format!(
+                    "el operador «@validateUtf8Encoding» de la condición «{}» no admite patrón",
+                    collection.field_name()
+                )));
+            }
+            Ok(Operator::ValidateUtf8Encoding)
+        },
         (_, Some(other)) => Err(AppError::InvalidInput(format!(
             "operador no admitido: «{other}»"
         ))),
@@ -4126,7 +4391,7 @@ mod tests {
             gt_operator(5),
         )]);
 
-        let request = make_request_with(|q| q.method = Some("GET".to_string()));
+        let request = make_request_with(|q| q.method = Some("10".to_string()));
         let outcome = rule.evaluate(&request);
 
         assert!(outcome.matched, "la regla debe casar");
@@ -4135,7 +4400,7 @@ mod tests {
             .expect("con pipeline no vacía debe haber evidencia");
         assert_eq!(
             evidence.get("method"),
-            Some(&"get".to_string()),
+            Some(&"10".to_string()),
             "la evidencia debe anotar el valor transformado bajo la clave de la colección"
         );
     }
@@ -4150,7 +4415,7 @@ mod tests {
             gt_operator(5),
         )]);
 
-        let request = make_request_with(|q| q.method = Some("GET".to_string()));
+        let request = make_request_with(|q| q.method = Some("10".to_string()));
         let outcome = rule.evaluate(&request);
 
         assert!(outcome.matched, "la regla debe casar");
@@ -4285,19 +4550,19 @@ mod tests {
             validate_url_encoding_operator(),
         )]);
 
-        let request = make_request_with(|q| q.query = Some("FOO%20BAR".to_string()));
+        let request = make_request_with(|q| q.query = Some("FOO%2XAR".to_string()));
         let outcome = rule.evaluate(&request);
 
         assert!(
             outcome.matched,
-            "la regla debe casar (escape válido, pero pipeline transforma)"
+            "la regla debe casar (escape mal formado %2X: segundo dígito no hex)"
         );
         let evidence = outcome
             .evidence
             .expect("con pipeline no vacía debe haber evidencia");
         assert_eq!(
             evidence.get("query"),
-            Some(&"foo%20bar".to_string()),
+            Some(&"foo%2xar".to_string()),
             "la evidencia debe anotar el valor transformado"
         );
     }
