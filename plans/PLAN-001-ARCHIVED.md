@@ -21,12 +21,12 @@ Fuera de alcance: `@ipMatchF` y el encadenado con `capture`/`TX` (F2d+).
 
 ## Tareas (espejo del protocolo SDD+TDD del repo)
 
-- [ ] 0. Rama `feature/waf-comparison-and-validation-operators` desde `develop`. Change OpenSpec aprobado por el usuario. Línea base de gates (ojo: CI usa clippy stable; medir también con `cargo clippy -- -D warnings` contra el toolchain más nuevo disponible).
-- [ ] 1. RED: tests de contrato (name/pattern, condition_matches, compile 400s, ciclo escritura-lectura, descartes con diagnóstico, frontend catálogo).
-- [ ] 2. GREEN: implementación backend + frontend.
-- [ ] 3. REFACTOR + auditoría (`rust-reviewer`, `react-reviewer`) y cierre de hallazgos.
-- [ ] 4. Documentación (los 5 ficheros de arriba).
-- [ ] 5. Verificación final, `openspec archive` (patrón de dos pasos si hay renombrados de escenario), commit/push/PR a `develop`.
+- [x] 0. Rama `feature/waf-comparison-and-validation-operators` desde `develop`. Change OpenSpec aprobado por el usuario. Línea base de gates (ojo: CI usa clippy stable; medir también con `cargo clippy -- -D warnings` contra el toolchain más nuevo disponible).
+- [x] 1. RED: tests de contrato (name/pattern, condition_matches, compile 400s, ciclo escritura-lectura, descartes con diagnóstico, frontend catálogo).
+- [x] 2. GREEN: implementación backend + frontend.
+- [x] 3. REFACTOR + auditoría (`rust-reviewer`, `react-reviewer`) y cierre de hallazgos.
+- [x] 4. Documentación (los 5 ficheros de arriba).
+- [x] 5. Verificación final, `openspec archive` (sin renombrados; archive directo), commit/push/PR a `develop`.
 
 ## Invariantes
 
