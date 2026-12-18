@@ -155,11 +155,13 @@ function editableOperator(
 /**
  * ¿El operador exige un patrón no vacío?
  *
- * Falso **sólo** para `@unconditionalMatch`, cuyo contrato es el patrón vacío
- * —dejar el anterior produciría un `400`—: es el único de los nueve editables que
- * casa sin comparar contra nada. El resto —`@rx`, `@contains`, `@streq`,
- * `@beginsWith`, `@endsWith`, `@within`, `@pm` e `@ipMatch`— compara contra el
- * patrón y lo exige no vacío, así que lo requiere.
+ * Falso para `@unconditionalMatch`, `@validateUrlEncoding` y
+ * `@validateUtf8Encoding`: su contrato es el patrón vacío —dejar el anterior
+ * produciría un `400`—. Estos tres operadores casan sin comparar contra un
+ * patrón. El resto —`@rx`, `@contains`, `@streq`, `@beginsWith`, `@endsWith`,
+ * `@within`, `@pm`, `@ipMatch`, los cinco comparadores numéricos (`@gt`, `@ge`,
+ * `@lt`, `@le`, `@eq`) y `@validateByteRange`— compara contra el patrón y lo
+ * exige no vacío, así que lo requiere.
  *
  * Vive aquí, en el modelo puro, porque lo consumen los dos lados del editor: el
  * componente para decidir si muestra el campo de patrón y el diálogo para la
@@ -168,7 +170,11 @@ function editableOperator(
 export function operatorRequiresPattern(
   operator: EditableConditionOperator,
 ): boolean {
-  return operator !== "@unconditionalMatch";
+  return (
+    operator !== "@unconditionalMatch" &&
+    operator !== "@validateUrlEncoding" &&
+    operator !== "@validateUtf8Encoding"
+  );
 }
 
 /**

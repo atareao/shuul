@@ -135,14 +135,14 @@ export function collectionRequiresKey(collection: Collection): boolean {
 }
 
 /**
- * Los diez nombres canónicos de operador que la API admite en
+ * Los dieciocho nombres canónicos de operador que la API admite en
  * `conditions[].operator`.
  *
- * Nueve de ellos son **editables** —el regex histórico `@rx`, los seis
- * operadores de cadena de Coraza y los dos de F2c-2: `@pm`, que busca cualquiera
- * de una lista de patrones separados por espacios sin distinguir mayúsculas, e
- * `@ipMatch`, que comprueba si el valor es una dirección IP dentro de alguna de
- * las redes separadas por comas— y el décimo, `@truthy`, es el operador **fijo**
+ * Dieciséis de ellos son **editables** —el regex histórico `@rx`, los seis
+ * operadores de cadena de Coraza, los dos de F2c-2 (`@pm` e `@ipMatch`),
+ * los cinco comparadores numéricos de F2c-3 (`@gt`, `@ge`, `@lt`, `@le`, `@eq`),
+ * y los tres validadores de F2c-3 (`@validateByteRange`, `@validateUrlEncoding`,
+ * `@validateUtf8Encoding`)— y el decimoctavo, `@truthy`, es el operador **fijo**
  * de la colección booleana `is_tor`: no es una elección, sino la única forma de
  * decir «el booleano es verdadero». El tipo es la unión literal, no `string`,
  * para que el compilador vigile el catálogo y el editor: un operador inventado no
@@ -158,10 +158,18 @@ export type ConditionOperator =
   | "@unconditionalMatch"
   | "@pm"
   | "@ipMatch"
+  | "@gt"
+  | "@ge"
+  | "@lt"
+  | "@le"
+  | "@eq"
+  | "@validateByteRange"
+  | "@validateUrlEncoding"
+  | "@validateUtf8Encoding"
   | "@truthy";
 
 /**
- * El operador de una fila del editor: los nueve editables, sin `@truthy`.
+ * El operador de una fila del editor: los dieciséis editables, sin `@truthy`.
  *
  * La booleana `is_tor` fija su operador al serializar y su fila no ofrece
  * selector, así que el borrador de una fila nunca elige `@truthy`.
@@ -169,15 +177,19 @@ export type ConditionOperator =
 export type EditableConditionOperator = Exclude<ConditionOperator, "@truthy">;
 
 /**
- * Los nueve operadores editables, con `@rx` primero.
+ * Los dieciséis operadores editables, con `@rx` primero.
  *
  * Es el catálogo del selector de operador del editor —`@rx` por defecto, los
- * seis operadores de cadena de Coraza y los dos de F2c-2—, declarado en el mismo
+ * seis operadores de cadena de Coraza, los dos de F2c-2, los cinco comparadores
+ * numéricos de F2c-3 y los tres validadores de F2c-3—, declarado en el mismo
  * estilo que `CONDITION_COLLECTIONS`: un orden estable y predecible. `@pm`
  * compara contra una lista de palabras separadas por espacios sin distinguir
  * mayúsculas, e `@ipMatch` contra una lista de direcciones y rangos CIDR
- * separados por comas. `@truthy` **no** aparece: la fila `is_tor` lo fija sin
- * ofrecer elección.
+ * separados por comas. Los comparadores numéricos (`@gt`, `@ge`, `@lt`, `@le`,
+ * `@eq`) esperan un entero. `@validateByteRange` espera una lista de bytes y
+ * rangos `min-max` separados por comas. `@validateUrlEncoding` y
+ * `@validateUtf8Encoding` no toman patrón (se envía vacío). `@truthy` **no**
+ * aparece: la fila `is_tor` lo fija sin ofrecer elección.
  */
 export const CONDITION_OPERATORS: readonly EditableConditionOperator[] = [
   "@rx",
@@ -189,6 +201,14 @@ export const CONDITION_OPERATORS: readonly EditableConditionOperator[] = [
   "@unconditionalMatch",
   "@pm",
   "@ipMatch",
+  "@gt",
+  "@ge",
+  "@lt",
+  "@le",
+  "@eq",
+  "@validateByteRange",
+  "@validateUrlEncoding",
+  "@validateUtf8Encoding",
 ];
 
 /**

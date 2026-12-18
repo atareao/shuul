@@ -2985,3 +2985,323 @@ async fn test_advanced_rule_rejects_pm_and_ipmatch_on_is_tor() {
         assert_eq!(count, 0, "la regla rechazada «{name}» NO debe almacenarse");
     }
 }
+
+// ── F2c-3: tests de escritura-lectura para los 8 nuevos operadores ──
+
+/// 1.3 Un comparador sobrevive el ciclo escritura-lectura con patrón canónico
+/// (` 100 ` → `100`, `+5` → `5`, `-0` → `0`).
+#[tokio::test]
+async fn test_advanced_rule_comparator_round_trip_with_canonical_pattern() {
+    let pool = create_migrated_pool().await;
+    let state = build_app_state(pool.clone());
+
+    let test_cases: [(&str, &str, &str); 4] = [
+        ("@gt", " 100 ", "100"),
+        ("@ge", "+5", "5"),
+        ("@lt", "-0", "0"),
+        ("@eq", " -42 ", "-42"),
+    ];
+
+    for (operator, input_pattern, expected_pattern) in test_cases {
+        let name = format!("comparator-{}-canonical", operator.trim_start_matches('@'));
+        let payload = json!({
+            "name": name,
+            "conditions": [condition_with_operator_json("method", operator, input_pattern)],
+        });
+        let (status, response) = call_rules_api(&state, Method::POST, "/", Some(payload)).await;
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "«{operator}» con patrón «{input_pattern}» debe aceptarse; respuesta: {response}"
+        );
+
+        let rule_id: i32 = sqlx::query_scalar("SELECT id FROM rules WHERE name = ?")
+            .bind(&name)
+            .fetch_one(&pool)
+            .await
+            .expect(&format!("id de {name}"));
+
+        // Verificar patrón almacenado
+        let rows = stored_conditions(&pool, rule_id).await;
+        assert_eq!(rows.len(), 1, "debe persistirse una condición; {rows:?}");
+        assert_eq!(rows[0].operator, operator);
+        assert_eq!(
+            rows[0].pattern, expected_pattern,
+            "el patrón almacenado debe ser el canónico «{expected_pattern}»"
+        );
+
+        // Round-trip: leer y reenviar
+        let (status, read) =
+            call_rules_api(&state, Method::GET, &format!("/?id={rule_id}"), None).await;
+        assert_eq!(status, StatusCode::OK, "lectura: {read}");
+        let read_conditions = read["data"]["conditions"]
+            .as_array()
+            .unwrap_or_else(|| panic!("la lectura debe incluir `conditions`: {read}"))
+            .clone();
+
+        let mut update = serde_json::to_value(blank_update_rule(rule_id, &name))
+            .expect("serializar la actualización");
+        update["conditions"] = Value::Array(read_conditions.clone());
+        let (status, patched) = call_rules_api(&state, Method::PATCH, "/", Some(update)).await;
+        assert_eq!(status, StatusCode::OK, "edición: {patched}");
+
+        // Verificar que el patrón sigue siendo el canónico tras el round-trip
+        let rows_after = stored_conditions(&pool, rule_id).await;
+        assert_eq!(rows_after.len(), 1);
+        assert_eq!(
+            rows_after[0].pattern, expected_pattern,
+            "el round-trip debe mantener el patrón canónico «{expected_pattern}»"
+        );
+    }
+}
+
+/// 1.3 `@validateByteRange` sobrevive el ciclo escritura-lectura con patrón
+/// canónico (`10, 13, 32-126` → `10,13,32-126`).
+#[tokio::test]
+async fn test_advanced_rule_validate_byte_range_round_trip_canonical() {
+    let pool = create_migrated_pool().await;
+    let state = build_app_state(pool.clone());
+
+    let payload = json!({
+        "name": "vbr-canonical",
+        "conditions": [condition_with_operator_json("method", "@validateByteRange", "10, 13, 32-126")],
+    });
+    let (status, response) = call_rules_api(&state, Method::POST, "/", Some(payload)).await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "`@validateByteRange` debe aceptarse; respuesta: {response}"
+    );
+
+    let rule_id: i32 = sqlx::query_scalar("SELECT id FROM rules WHERE name = ?")
+        .bind("vbr-canonical")
+        .fetch_one(&pool)
+        .await
+        .expect("id de vbr-canonical");
+
+    // Verificar patrón almacenado
+    let rows = stored_conditions(&pool, rule_id).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].operator, "@validateByteRange");
+    assert_eq!(
+        rows[0].pattern, "10,13,32-126",
+        "el patrón almacenado debe unir por coma sin espacios"
+    );
+
+    // Round-trip
+    let (status, read) =
+        call_rules_api(&state, Method::GET, &format!("/?id={rule_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "lectura: {read}");
+    let read_conditions = read["data"]["conditions"]
+        .as_array()
+        .unwrap_or_else(|| panic!("la lectura debe incluir `conditions`: {read}"))
+        .clone();
+
+    let mut update = serde_json::to_value(blank_update_rule(rule_id, "vbr-canonical"))
+        .expect("serializar la actualización");
+    update["conditions"] = Value::Array(read_conditions);
+    let (status, patched) = call_rules_api(&state, Method::PATCH, "/", Some(update)).await;
+    assert_eq!(status, StatusCode::OK, "edición: {patched}");
+
+    let rows_after = stored_conditions(&pool, rule_id).await;
+    assert_eq!(rows_after[0].pattern, "10,13,32-126");
+}
+
+/// 1.3 Los validadores de codificación sobreviven el ciclo con patrón vacío.
+#[tokio::test]
+async fn test_advanced_rule_encoding_validators_round_trip_empty_pattern() {
+    let pool = create_migrated_pool().await;
+    let state = build_app_state(pool.clone());
+
+    for operator in ["@validateUrlEncoding", "@validateUtf8Encoding"] {
+        let name = format!("validator-{}", operator.trim_start_matches('@'));
+        let payload = json!({
+            "name": name,
+            "conditions": [condition_with_operator_json("query", operator, "")],
+        });
+        let (status, response) = call_rules_api(&state, Method::POST, "/", Some(payload)).await;
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "«{operator}» debe aceptarse; respuesta: {response}"
+        );
+
+        let rule_id: i32 = sqlx::query_scalar("SELECT id FROM rules WHERE name = ?")
+            .bind(&name)
+            .fetch_one(&pool)
+            .await
+            .expect(&format!("id de {name}"));
+
+        let rows = stored_conditions(&pool, rule_id).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].operator, operator);
+        assert_eq!(rows[0].pattern, "", "el patrón debe quedar vacío");
+
+        // Round-trip
+        let (status, read) =
+            call_rules_api(&state, Method::GET, &format!("/?id={rule_id}"), None).await;
+        assert_eq!(status, StatusCode::OK, "lectura: {read}");
+        let read_conditions = read["data"]["conditions"]
+            .as_array()
+            .unwrap_or_else(|| panic!("la lectura debe incluir `conditions`: {read}"))
+            .clone();
+
+        let mut update = serde_json::to_value(blank_update_rule(rule_id, &name))
+            .expect("serializar la actualización");
+        update["conditions"] = Value::Array(read_conditions);
+        let (status, patched) = call_rules_api(&state, Method::PATCH, "/", Some(update)).await;
+        assert_eq!(status, StatusCode::OK, "edición: {patched}");
+
+        let rows_after = stored_conditions(&pool, rule_id).await;
+        assert_eq!(rows_after[0].pattern, "");
+    }
+}
+
+/// 1.3 Una fila de comparador con patrón no numérico se descarta con diagnóstico.
+#[tokio::test]
+async fn test_comparator_row_with_non_numeric_pattern_is_discarded() {
+    let pool = create_migrated_pool().await;
+    let rule_id = insert_legacy_rule(&pool, "comparator-bad-pattern", 0, None).await;
+
+    // `@gt` con patrón no numérico
+    insert_raw_condition(&pool, rule_id, 0, "method", "", "@gt", "abc").await;
+    // Fila de control válida
+    insert_raw_condition(&pool, rule_id, 1, "path", "", "@rx", "^/admin$").await;
+
+    let cache = CacheRule::read_all_active(&pool)
+        .await
+        .expect("leer las reglas activas");
+    let cached = cache
+        .iter()
+        .find(|cache_rule| cache_rule.rule.id == rule_id)
+        .expect("la regla debe seguir cargando pese a la fila irresoluble");
+
+    let survivors: Vec<(&str, &str)> = cached
+        .conditions
+        .iter()
+        .map(|condition| (condition.collection.field_name(), condition.operator.name()))
+        .collect();
+    assert_eq!(
+        survivors,
+        vec![("path", "@rx")],
+        "solo la fila de control debe sobrevivir; obtenidas: {:?}",
+        cached.conditions
+    );
+}
+
+/// 1.3 Una fila de `@validateByteRange` con token mal formado se descarta con diagnóstico.
+#[tokio::test]
+async fn test_validate_byte_range_row_with_malformed_token_is_discarded() {
+    let pool = create_migrated_pool().await;
+    let rule_id = insert_legacy_rule(&pool, "vbr-bad-token", 0, None).await;
+
+    // `@validateByteRange` con token mal formado
+    insert_raw_condition(
+        &pool,
+        rule_id,
+        0,
+        "method",
+        "",
+        "@validateByteRange",
+        "10,300-400",
+    )
+    .await;
+    // Fila de control válida
+    insert_raw_condition(&pool, rule_id, 1, "path", "", "@rx", "^/admin$").await;
+
+    let cache = CacheRule::read_all_active(&pool)
+        .await
+        .expect("leer las reglas activas");
+    let cached = cache
+        .iter()
+        .find(|cache_rule| cache_rule.rule.id == rule_id)
+        .expect("la regla debe seguir cargando pese a la fila irresoluble");
+
+    let survivors: Vec<(&str, &str)> = cached
+        .conditions
+        .iter()
+        .map(|condition| (condition.collection.field_name(), condition.operator.name()))
+        .collect();
+    assert_eq!(
+        survivors,
+        vec![("path", "@rx")],
+        "solo la fila de control debe sobrevivir; obtenidas: {:?}",
+        cached.conditions
+    );
+}
+
+/// 1.3 Una fila de validador de codificación con patrón no vacío se descarta con diagnóstico.
+#[tokio::test]
+async fn test_encoding_validator_row_with_non_empty_pattern_is_discarded() {
+    let pool = create_migrated_pool().await;
+    let rule_id = insert_legacy_rule(&pool, "validator-bad-pattern", 0, None).await;
+
+    // `@validateUtf8Encoding` con patrón no vacío
+    insert_raw_condition(&pool, rule_id, 0, "query", "", "@validateUtf8Encoding", "x").await;
+    // Fila de control válida
+    insert_raw_condition(&pool, rule_id, 1, "path", "", "@rx", "^/admin$").await;
+
+    let cache = CacheRule::read_all_active(&pool)
+        .await
+        .expect("leer las reglas activas");
+    let cached = cache
+        .iter()
+        .find(|cache_rule| cache_rule.rule.id == rule_id)
+        .expect("la regla debe seguir cargando pese a la fila irresoluble");
+
+    let survivors: Vec<(&str, &str)> = cached
+        .conditions
+        .iter()
+        .map(|condition| (condition.collection.field_name(), condition.operator.name()))
+        .collect();
+    assert_eq!(
+        survivors,
+        vec![("path", "@rx")],
+        "solo la fila de control debe sobrevivir; obtenidas: {:?}",
+        cached.conditions
+    );
+}
+
+/// 1.3 Una fila de cualquiera de los 8 operadores sobre `is_tor` se descarta con diagnóstico.
+#[tokio::test]
+async fn test_new_operators_on_is_tor_are_discarded() {
+    let pool = create_migrated_pool().await;
+    let rule_id = insert_legacy_rule(&pool, "new-ops-on-is-tor", 0, None).await;
+
+    // Todos los 8 operadores nuevos sobre `is_tor`
+    let operators = [
+        ("@gt", "100"),
+        ("@ge", "100"),
+        ("@lt", "100"),
+        ("@le", "100"),
+        ("@eq", "100"),
+        ("@validateByteRange", "32-126"),
+        ("@validateUrlEncoding", ""),
+        ("@validateUtf8Encoding", ""),
+    ];
+    for (pos, (operator, pattern)) in operators.iter().enumerate() {
+        insert_raw_condition(&pool, rule_id, pos as i32, "is_tor", "", operator, pattern).await;
+    }
+    // Fila de control válida
+    insert_raw_condition(&pool, rule_id, 8, "path", "", "@rx", "^/admin$").await;
+
+    let cache = CacheRule::read_all_active(&pool)
+        .await
+        .expect("leer las reglas activas");
+    let cached = cache
+        .iter()
+        .find(|cache_rule| cache_rule.rule.id == rule_id)
+        .expect("la regla debe seguir cargando pese a las filas irresolubles");
+
+    let survivors: Vec<(&str, &str)> = cached
+        .conditions
+        .iter()
+        .map(|condition| (condition.collection.field_name(), condition.operator.name()))
+        .collect();
+    assert_eq!(
+        survivors,
+        vec![("path", "@rx")],
+        "solo la fila de control debe sobrevivir; obtenidas: {:?}",
+        cached.conditions
+    );
+}
