@@ -991,7 +991,7 @@ describe("RuleDialog: el operador por fila", () => {
     vi.unstubAllGlobals();
   });
 
-  it("el operador recibido se refleja en el selector, que ofrece los nueve del catálogo", async () => {
+  it("el operador recibido se refleja en el selector, que ofrece los 17 operadores editables", async () => {
     const user = userEvent.setup();
     stubFetch();
 
@@ -1019,6 +1019,14 @@ describe("RuleDialog: el operador por fila", () => {
       "@unconditionalMatch",
       "@pm",
       "@ipMatch",
+      "@gt",
+      "@ge",
+      "@lt",
+      "@le",
+      "@eq",
+      "@validateByteRange",
+      "@validateUrlEncoding",
+      "@validateUtf8Encoding",
     ]);
   });
 
@@ -1703,16 +1711,15 @@ describe("RuleDialog: validación cliente de los operadores nuevos (F2c-3)", () 
   });
 
   it("los cinco comparadores validan entero estricto (espacios, signo, no-dígitos)", async () => {
-    const user = userEvent.setup();
-    const fetchMock = stubFetch();
-
     for (const op of ["@gt", "@ge", "@lt", "@le", "@eq"] as const) {
-      cleanup();
+      const user = userEvent.setup();
+      const fetchMock = stubFetch();
+
+      // Patrón con espacios → debe aceptarse (se recortan en el backend, pero cliente valida que sea entero)
       renderUpdateDialog(ADVANCED_TEXT_ITEM);
       await openConditionsTab(user);
       await chooseOperator(user, conditionRows()[0], op);
 
-      // Patrón con espacios → debe aceptarse (se recortan en el backend, pero cliente valida que sea entero)
       const patternInput = within(conditionRows()[0]).getByRole("textbox", {
         name: "Pattern",
       }) as HTMLInputElement;
@@ -1727,22 +1734,25 @@ describe("RuleDialog: validación cliente de los operadores nuevos (F2c-3)", () 
 
       // Patrón con letras → debe rechazar
       cleanup();
+      const user2 = userEvent.setup();
+      const fetchMock2 = stubFetch();
       renderUpdateDialog(ADVANCED_TEXT_ITEM);
-      await openConditionsTab(user);
-      await chooseOperator(user, conditionRows()[0], op);
+      await openConditionsTab(user2);
+      await chooseOperator(user2, conditionRows()[0], op);
       const badInput = within(conditionRows()[0]).getByRole("textbox", {
         name: "Pattern",
       }) as HTMLInputElement;
-      await user.clear(badInput);
-      await user.type(badInput, "100abc");
+      await user2.clear(badInput);
+      await user2.type(badInput, "100abc");
 
-      await user.click(screen.getByRole("button", { name: "Ok" }));
+      await user2.click(screen.getByRole("button", { name: "Ok" }));
       await waitFor(() =>
         expect(within(conditionRows()[0]).getByRole("alert")).toHaveTextContent(
           "Pattern must be a valid integer",
         ),
       );
-      expect(patchedRuleBodies(fetchMock)).toHaveLength(1); // no incrementa
+      expect(patchedRuleBodies(fetchMock2)).toHaveLength(0);
+      cleanup();
     }
   });
 

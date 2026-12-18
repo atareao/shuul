@@ -178,6 +178,108 @@ export function operatorRequiresPattern(
 }
 
 /**
+ * Valida el patrón de un comparador numérico (`@gt`, `@ge`, `@lt`, `@le`, `@eq`).
+ *
+ * El backend exige un entero estricto: espacios recortados, signo opcional,
+ * solo dígitos. El cliente replica esta validación para señalar la fila sin
+ * esperar al servidor.
+ *
+ * Devuelve `null` si es válido, o la clave de traducción del error si no lo es.
+ */
+export function validateComparatorPattern(pattern: string): string | null {
+  const trimmed = pattern.trim();
+  if (trimmed === "") {
+    return "This pattern is required";
+  }
+  // Entero estricto: signo opcional seguido solo de dígitos
+  if (!/^[+-]?\d+$/.test(trimmed)) {
+    return "Pattern must be a valid integer";
+  }
+  // Verificar que quepa en i64 (el backend también lo hace)
+  const num = BigInt(trimmed);
+  if (num < BigInt("-9223372036854775808") || num > BigInt("9223372036854775807")) {
+    return "Pattern must be a valid integer";
+  }
+  return null;
+}
+
+/**
+ * Valida el patrón de `@validateByteRange`.
+ *
+ * Formato: lista de tokens `n` o `min-max` separados por comas.
+ * Cada token: `n` (0-255) o `min-max` (0 ≤ min ≤ max ≤ 255).
+ * Se permite espacio alrededor de las comas; mínimo 1 token.
+ *
+ * Devuelve `null` si es válido, o la clave de traducción del error si no lo es.
+ *
+ * Orden de validación:
+ * 1. Estructura del token (formato `min-max` correcto)
+ * 2. Rangos de valores (0-255)
+ * 3. Relación min ≤ max
+ */
+export function validateByteRangePattern(pattern: string): string | null {
+  const trimmed = pattern.trim();
+  if (trimmed === "") {
+    return "This pattern is required";
+  }
+  const tokens = trimmed.split(",").map((t) => t.trim());
+  if (tokens.length === 0 || tokens.some((t) => t === "")) {
+    return "Invalid byte range token";
+  }
+  for (const token of tokens) {
+    if (token.includes("-")) {
+      // Formato min-max
+      const parts = token.split("-");
+      if (parts.length !== 2 || parts[0].trim() === "" || parts[1].trim() === "") {
+        return "Invalid byte range token";
+      }
+      const minStr = parts[0].trim();
+      const maxStr = parts[1].trim();
+      const min = parseInt(minStr, 10);
+      const max = parseInt(maxStr, 10);
+      if (isNaN(min) || isNaN(max)) {
+        return "Invalid byte range token";
+      }
+      // Validar rango 0-255
+      if (min < 0 || min > 255 || max < 0 || max > 255) {
+        return "Invalid byte range token";
+      }
+      // Validar min ≤ max
+      if (min > max) {
+        return "Invalid byte range: min > max";
+      }
+    } else {
+      // Valor único
+      const value = parseInt(token, 10);
+      if (isNaN(value)) {
+        return "Invalid byte range token";
+      }
+      // Validar rango 0-255
+      if (value < 0 || value > 255) {
+        return "Byte value out of range 0-255";
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Valida que el patrón esté vacío para los validadores de codificación.
+ *
+ * `@validateUrlEncoding` y `@validateUtf8Encoding` exigen patrón vacío.
+ * Si el borrador retiene un patrón residual (p.ej. al cambiar de operador),
+ * la validación de fila lo rechaza.
+ *
+ * Devuelve `null` si es válido (vacío), o la clave de traducción del error.
+ */
+export function validateEncodingValidatorPattern(pattern: string): string | null {
+  if (pattern.trim() !== "") {
+    return "This pattern must be empty";
+  }
+  return null;
+}
+
+/**
  * Serializa una fila a la forma que espera la API.
  *
  * `key` viaja con la clave sólo en las colecciones que la exigen y como `null` en
