@@ -11,9 +11,7 @@ import {
   ADVANCED_NOTE_KEY,
   LABEL_WIDTH,
   operatorRequiresPattern,
-  validateByteRangePattern,
-  validateComparatorPattern,
-  validateEncodingValidatorPattern,
+  validatePatternForOperator,
 } from "./condition_editor_model";
 
 const { Text } = Typography;
@@ -157,23 +155,7 @@ export default function ConditionEditor({
                 />
                 {invalidPatternUids.includes(row.uid) && (
                   <Text type="danger" role="alert">
-                    {(() => {
-                      switch (row.operator) {
-                        case "@gt":
-                        case "@ge":
-                        case "@lt":
-                        case "@le":
-                        case "@eq":
-                          return validateComparatorPattern(row.pattern) ?? t("This pattern is required");
-                        case "@validateByteRange":
-                          return validateByteRangePattern(row.pattern) ?? t("This pattern is required");
-                        case "@validateUrlEncoding":
-                        case "@validateUtf8Encoding":
-                          return validateEncodingValidatorPattern(row.pattern) ?? t("This pattern must be empty");
-                        default:
-                          return t("This pattern is required");
-                      }
-                    })()}
+                    {validatePatternForOperator(row.operator, row.pattern) ?? t("This pattern is required")}
                   </Text>
                 )}
               </Flex>

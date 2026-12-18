@@ -37,6 +37,7 @@ import {
   validateByteRangePattern,
   validateComparatorPattern,
   validateEncodingValidatorPattern,
+  validatePatternForOperator,
 } from "./condition_editor_model";
 import type { ConditionMode, DraftCondition } from "./condition_editor_model";
 
@@ -573,15 +574,29 @@ export default function RuleDialog({
       }
 
       // Agregar los nuevos errores al estado de validación para que el componente
-      // los muestre. Como el estado actual solo tiene `key` y `pattern`, reutilizamos
-      // `pattern` para los errores de formato de patrón (comparadores, byte range,
-      // validadores de codificación) —el mensaje de alerta se deriva del tipo de
-      // operador en el componente—.
+      // los muestre. Usamos la utilidad centralizada `validatePatternForOperator`
+      // para evitar duplicar el switch entre este archivo y `condition_editor.tsx`.
+      // Como el estado actual solo tiene `key` y `pattern`, reutilizamos `pattern`
+      // para los errores de formato de patrón —el mensaje de alerta se deriva del
+      // tipo de operador en el componente—. Se usa un Set para evitar uids
+      // duplicados cuando un comparador con patrón vacío cae tanto en
+      // `pendingPattern` como en `invalidComparatorUids`.
+      const patternErrorUids = new Set<number>();
+      for (const row of conditions) {
+        if (row.collection === "is_tor") {
+          continue;
+        }
+        const error = validatePatternForOperator(row.operator, row.pattern);
+        if (error) {
+          patternErrorUids.add(row.uid);
+        }
+      }
       const allPatternErrors = [
         ...pendingPattern,
         ...invalidComparatorUids,
         ...invalidByteRangeUids,
         ...invalidEncodingValidatorUids,
+        ...patternErrorUids,
       ];
 
       if (pendingKey.length > 0 || allPatternErrors.length > 0) {

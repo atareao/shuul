@@ -169,7 +169,7 @@ export type ConditionOperator =
   | "@truthy";
 
 /**
- * El operador de una fila del editor: los dieciséis editables, sin `@truthy`.
+ * El operador de una fila del editor: los diecisiete editables, sin `@truthy`.
  *
  * La booleana `is_tor` fija su operador al serializar y su fila no ofrece
  * selector, así que el borrador de una fila nunca elige `@truthy`.
@@ -177,7 +177,7 @@ export type ConditionOperator =
 export type EditableConditionOperator = Exclude<ConditionOperator, "@truthy">;
 
 /**
- * Los dieciséis operadores editables, con `@rx` primero.
+ * Los diecisiete operadores editables, con `@rx` primero.
  *
  * Es el catálogo del selector de operador del editor —`@rx` por defecto, los
  * seis operadores de cadena de Coraza, los dos de F2c-2, los cinco comparadores

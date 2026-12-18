@@ -353,9 +353,12 @@ impl CacheRule {
             // **presente**; la colección ausente se resolvió antes (fail-open,
             // D2).
             Operator::UnconditionalMatch => true,
-            // `@truthy` solo es válido para `is_tor`, que se resolvió arriba: una
-            // combinación incoherente (operador booleano sobre una colección de
-            // texto) no casa. La lectura ya descarta esas filas.
+            // `-- @truthy`: solo es válido para `is_tor` (validado arriba);
+            // cualquier operador booleano sobre colección de texto es incoherente
+            // y no casa. La lectura ya descarta esas filas.
+            //
+            // `-- @validateUtf8Encoding`: nunca casa en texto porque `String`
+            // garantiza codificación UTF-8 por diseño (limitación D3).
             Operator::Truthy | Operator::ValidateUtf8Encoding => false,
             // ── F2c-3: comparadores numéricos ──
             // Parseo estricto i64 del valor transformado (recortado).
@@ -829,14 +832,8 @@ fn operator_from_row(
         },
         // ── F2c-3: comparadores numéricos ──
         (_, "@gt" | "@ge" | "@lt" | "@le" | "@eq") => {
-            match parse_comparator_pattern(collection, pattern, operator_name) {
-                Ok(value) => Some(match operator_name {
-                    "@gt" => Operator::Gt(value),
-                    "@ge" => Operator::Ge(value),
-                    "@lt" => Operator::Lt(value),
-                    "@le" => Operator::Le(value),
-                    _ => Operator::Eq(value),
-                }),
+            match numeric_operator_from_pattern(operator_name, pattern, collection) {
+                Ok(operator) => Some(operator),
                 Err(error) => {
                     warn!(
                         rule_id,
@@ -1085,6 +1082,25 @@ fn parse_comparator_pattern(
     })
 }
 
+/// Mapea un nombre de operador numérico (@gt/@ge/@lt/@le/@eq) y un patrón
+/// ya parseado a i64 al correspondiente `Operator`. Evita la duplicación de
+/// la rama `match operator_name` entre `resolve_operator` y
+/// `operator_from_row`.
+fn numeric_operator_from_pattern(
+    operator_name: &str,
+    pattern: &str,
+    collection: Collection,
+) -> Result<Operator, AppError> {
+    let value = parse_comparator_pattern(collection, pattern, operator_name)?;
+    Ok(match operator_name {
+        "@gt" => Operator::Gt(value),
+        "@ge" => Operator::Ge(value),
+        "@lt" => Operator::Lt(value),
+        "@le" => Operator::Le(value),
+        _ => Operator::Eq(value),
+    })
+}
+
 fn resolve_operator(
     collection: Collection,
     operator: Option<&str>,
@@ -1169,11 +1185,12 @@ fn resolve_operator(
         },
         (_, Some("@pm")) => pm_from_pattern(collection, pattern),
         (_, Some("@ipMatch")) => ip_match_from_pattern(collection, pattern),
-        (_, Some("@gt")) => parse_comparator_pattern(collection, pattern, "@gt").map(Operator::Gt),
-        (_, Some("@ge")) => parse_comparator_pattern(collection, pattern, "@ge").map(Operator::Ge),
-        (_, Some("@lt")) => parse_comparator_pattern(collection, pattern, "@lt").map(Operator::Lt),
-        (_, Some("@le")) => parse_comparator_pattern(collection, pattern, "@le").map(Operator::Le),
-        (_, Some("@eq")) => parse_comparator_pattern(collection, pattern, "@eq").map(Operator::Eq),
+        // ── F2c-3: comparadores numéricos ──
+        (_, Some("@gt")) => numeric_operator_from_pattern("@gt", pattern, collection),
+        (_, Some("@ge")) => numeric_operator_from_pattern("@ge", pattern, collection),
+        (_, Some("@lt")) => numeric_operator_from_pattern("@lt", pattern, collection),
+        (_, Some("@le")) => numeric_operator_from_pattern("@le", pattern, collection),
+        (_, Some("@eq")) => numeric_operator_from_pattern("@eq", pattern, collection),
         (_, Some("@validateByteRange")) => validate_byte_range_from_pattern(collection, pattern),
         (_, Some("@validateUrlEncoding")) => {
             if !pattern.is_empty() {

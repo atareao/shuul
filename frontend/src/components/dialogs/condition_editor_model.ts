@@ -36,10 +36,11 @@ export type ConditionMode = "simple" | "advanced";
  * retirar filas no reasigne el foco ni el identificador de los Inputs ya
  * montados.
  *
- * `operator` es la elección de la fila y sólo admite los nueve operadores
- * editables: `@truthy` queda fuera porque la colección booleana `is_tor` fija su
- * operador al serializar y su fila no ofrece selector. El valor por defecto de
- * una fila nueva es `@rx`, el mismo que la API asume cuando el campo se omite.
+ * `operator` es la elección de la fila y sólo acepta valores del tipo
+ * `EditableConditionOperator` (todos los operadores editables menos `@truthy`,
+ * cuya colección `is_tor` fija su operador al serializar y no ofrece selector).
+ * El valor por defecto de una fila nueva es `@rx`, el mismo que la API asume
+ * cuando el campo se omite.
  */
 export interface DraftCondition {
   uid: number;
@@ -277,6 +278,37 @@ export function validateEncodingValidatorPattern(pattern: string): string | null
     return "This pattern must be empty";
   }
   return null;
+}
+
+/**
+ * Devuelve la clave de traducción del error de patrón para un operador dado,
+ * o `null` si el patrón es válido para ese operador.
+ *
+ * Centraliza el mapeo operador → validador para que el diálogo (que bloquea
+ * el guardado) y el editor (que muestra el mensaje) no dupliquen el switch.
+ */
+export function validatePatternForOperator(
+  operator: EditableConditionOperator,
+  pattern: string,
+): string | null {
+  switch (operator) {
+    case "@gt":
+    case "@ge":
+    case "@lt":
+    case "@le":
+    case "@eq":
+      return validateComparatorPattern(pattern);
+    case "@validateByteRange":
+      return validateByteRangePattern(pattern);
+    case "@validateUrlEncoding":
+    case "@validateUtf8Encoding":
+      return validateEncodingValidatorPattern(pattern);
+    default:
+      if (!operatorRequiresPattern(operator)) {
+        return null;
+      }
+      return pattern.trim() === "" ? "This pattern is required" : null;
+  }
 }
 
 /**

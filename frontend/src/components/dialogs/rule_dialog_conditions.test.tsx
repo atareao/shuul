@@ -1710,50 +1710,62 @@ describe("RuleDialog: validación cliente de los operadores nuevos (F2c-3)", () 
     ]);
   });
 
-  it("los cinco comparadores validan entero estricto (espacios, signo, no-dígitos)", async () => {
-    for (const op of ["@gt", "@ge", "@lt", "@le", "@eq"] as const) {
-      const user = userEvent.setup();
-      const fetchMock = stubFetch();
+  it.each([
+    ["@gt", " 100 "],
+    ["@ge", " 100 "],
+    ["@lt", " 100 "],
+    ["@le", " 100 "],
+    ["@eq", " 100 "],
+  ] as const)("(%s) acepta un patrón entero con espacios", async (op, goodPattern) => {
+    const user = userEvent.setup();
+    const fetchMock = stubFetch();
 
-      // Patrón con espacios → debe aceptarse (se recortan en el backend, pero cliente valida que sea entero)
-      renderUpdateDialog(ADVANCED_TEXT_ITEM);
-      await openConditionsTab(user);
-      await chooseOperator(user, conditionRows()[0], op);
+    renderUpdateDialog(ADVANCED_TEXT_ITEM);
+    await openConditionsTab(user);
+    await chooseOperator(user, conditionRows()[0], op);
 
-      const patternInput = within(conditionRows()[0]).getByRole("textbox", {
-        name: "Pattern",
-      }) as HTMLInputElement;
-      await user.clear(patternInput);
-      await user.type(patternInput, " 100 ");
+    const patternInput = within(conditionRows()[0]).getByRole("textbox", {
+      name: "Pattern",
+    }) as HTMLInputElement;
+    await user.clear(patternInput);
+    await user.type(patternInput, goodPattern);
 
-      await user.click(screen.getByRole("button", { name: "Ok" }));
-      await waitFor(() => expect(patchedRuleBodies(fetchMock)).toHaveLength(1));
+    await user.click(screen.getByRole("button", { name: "Ok" }));
+    await waitFor(() => expect(patchedRuleBodies(fetchMock)).toHaveLength(1));
 
-      expect(patchedRuleBodies(fetchMock)[0].conditions?.[0].operator).toBe(op);
-      expect(patchedRuleBodies(fetchMock)[0].conditions?.[0].pattern).toBe(" 100 ");
+    expect(patchedRuleBodies(fetchMock)[0].conditions?.[0].operator).toBe(op);
+    expect(patchedRuleBodies(fetchMock)[0].conditions?.[0].pattern).toBe(
+      goodPattern,
+    );
+  });
 
-      // Patrón con letras → debe rechazar
-      cleanup();
-      const user2 = userEvent.setup();
-      const fetchMock2 = stubFetch();
-      renderUpdateDialog(ADVANCED_TEXT_ITEM);
-      await openConditionsTab(user2);
-      await chooseOperator(user2, conditionRows()[0], op);
-      const badInput = within(conditionRows()[0]).getByRole("textbox", {
-        name: "Pattern",
-      }) as HTMLInputElement;
-      await user2.clear(badInput);
-      await user2.type(badInput, "100abc");
+  it.each([
+    ["@gt", "100abc"],
+    ["@ge", "100abc"],
+    ["@lt", "100abc"],
+    ["@le", "100abc"],
+    ["@eq", "100abc"],
+  ] as const)("(%s) rechaza un patrón con no-dígitos", async (op, badPattern) => {
+    const user = userEvent.setup();
+    const fetchMock = stubFetch();
 
-      await user2.click(screen.getByRole("button", { name: "Ok" }));
-      await waitFor(() =>
-        expect(within(conditionRows()[0]).getByRole("alert")).toHaveTextContent(
-          "Pattern must be a valid integer",
-        ),
-      );
-      expect(patchedRuleBodies(fetchMock2)).toHaveLength(0);
-      cleanup();
-    }
+    renderUpdateDialog(ADVANCED_TEXT_ITEM);
+    await openConditionsTab(user);
+    await chooseOperator(user, conditionRows()[0], op);
+
+    const patternInput = within(conditionRows()[0]).getByRole("textbox", {
+      name: "Pattern",
+    }) as HTMLInputElement;
+    await user.clear(patternInput);
+    await user.type(patternInput, badPattern);
+
+    await user.click(screen.getByRole("button", { name: "Ok" }));
+    await waitFor(() =>
+      expect(within(conditionRows()[0]).getByRole("alert")).toHaveTextContent(
+        "Pattern must be a valid integer",
+      ),
+    );
+    expect(patchedRuleBodies(fetchMock)).toHaveLength(0);
   });
 
   // ── @validateByteRange: rangos 0-255 y min ≤ max ──
