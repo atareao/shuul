@@ -59,23 +59,19 @@ impl NewRequest {
     /// extracción que usa [`NewRequest::from_request`].
     pub fn derive_path_collections(&mut self) {
         // Argumentos del query string, crudos (sin decodificar).
-        self.query_args = self
-            .query
-            .as_deref()
-            .map(|query| {
-                let mut args = BTreeMap::new();
-                for part in query.split('&') {
-                    if let Some((name, value)) = part.split_once('=') {
-                        let name = name.trim();
-                        let value = value.trim();
-                        if !name.is_empty() && !value.is_empty() {
-                            args.insert(name.to_string(), value.to_string());
-                        }
+        self.query_args = self.query.as_deref().map_or_else(BTreeMap::new, |query| {
+            let mut args = BTreeMap::new();
+            for part in query.split('&') {
+                if let Some((name, value)) = part.split_once('=') {
+                    let name = name.trim();
+                    let value = value.trim();
+                    if !name.is_empty() && !value.is_empty() {
+                        args.insert(name.to_string(), value.to_string());
                     }
                 }
-                args
-            })
-            .unwrap_or_default();
+            }
+            args
+        });
 
         // Último segmento no vacío del path.
         self.basename = self
