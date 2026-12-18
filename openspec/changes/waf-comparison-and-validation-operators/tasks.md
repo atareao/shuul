@@ -28,16 +28,16 @@ Checklist F2c-3, espejo del protocolo SDD+TDD del repo. Cada tarea es verificabl
 
 ## Fase 3 — REFACTOR + auditoría
 
-- [ ] 3.1 Refactor sin cambio de comportamiento (nombres, docs de variantes, deduplicación de parseo).
-- [ ] 3.2 `@rust-reviewer` audita backend; cerrar hallazgos; re-ejecutar gates.
-- [ ] 3.3 `@react-reviewer` audita frontend; cerrar hallazgos; re-ejecutar gates.
+- [x] 3.1 Refactor sin cambio de comportamiento (nombres, docs de variantes, deduplicación de parseo).
+- [x] 3.2 `@rust-reviewer` audita backend; cerrar hallazgos; re-ejecutar gates.
+- [x] 3.3 `@react-reviewer` audita frontend; cerrar hallazgos; re-ejecutar gates.
 
 ## Fase 4 — Documentación
 
-- [ ] 4.1 `docs/arquitectura-backend.md`: las 8 variantes, `pattern()`, compile, descartes.
-- [ ] 4.2 `docs/frontend-convenciones.md`: catálogo de diecisiete, patrón oculto en validadores de codificación.
-- [ ] 4.3 `USER-GUIDE.md`: los 8 operadores con ejemplos JSON reales.
-- [ ] 4.4 `WAF-ROADMAP.md`: F2c-3 ✅ entregada (estilo F2c-1/F2c-2); `@ipMatchF` sigue pendiente.
+- [x] 4.1 `docs/arquitectura-backend.md`: las 8 variantes, `pattern()`, compile, descartes.
+- [x] 4.2 `docs/frontend-convenciones.md`: catálogo de diecisiete, patrón oculto en validadores de codificación.
+- [x] 4.3 `USER-GUIDE.md`: los 8 operadores con ejemplos JSON reales.
+- [x] 4.4 `WAF-ROADMAP.md`: F2c-3 ✅ entregada (estilo F2c-1/F2c-2); `@ipMatchF` sigue pendiente.
 
 ## Fase 5 — Verificación y cierre
 
