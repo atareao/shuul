@@ -35,7 +35,7 @@ Los tres **casan cuando el valor trae el defecto**:
 
 ## D5. Frontend
 
-- `ConditionOperator` añade los 8 nombres; `EditableConditionOperator = Exclude<ConditionOperator, "@truthy">` → **dieciséis** editables. `CONDITION_OPERATORS` gana los 8 tras `@ipMatch`, con `@rx` como defecto.
+- `ConditionOperator` añade los 8 nombres; `EditableConditionOperator = Exclude<ConditionOperator, "@truthy">` → **diecisiete** editables (18 en total con `@truthy`). `CONDITION_OPERATORS` gana los 8 tras `@ipMatch`, con `@rx` como defecto.
 - Campo de patrón: entero para los comparadores, lista `n`/`min-max` separada por comas para `@validateByteRange`; **oculto** para `@validateUrlEncoding`/`@validateUtf8Encoding` (mismo mecanismo que `@unconditionalMatch`: se envía patrón vacío).
 - La validación cliente replica los 400 del backend (entero estricto, rangos 0-255 y `min ≤ max`, patrón vacío en los validadores de codificación) para señalar la fila pendiente sin esperar al servidor.
 - **Modo simple intacto:** `project()` sigue produciendo solo `@rx`/`@truthy`; la inferencia simple/avanzado no cambia.

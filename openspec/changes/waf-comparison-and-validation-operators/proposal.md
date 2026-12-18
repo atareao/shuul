@@ -16,7 +16,7 @@ Sin estas familias, las reglas que hoy las necesitan se redactan con `@rx` de fo
 - Se añaden **8 operadores** al vocabulario: `@gt`, `@ge`, `@lt`, `@le`, `@eq` (comparadores numéricos, semántica entera de Coraza con parseo estricto fail-safe) y `@validateByteRange`, `@validateUrlEncoding`, `@validateUtf8Encoding` (detectores de violación).
 - `Operator` (en `backend/src/models/condition.rs`) gana las variantes nuevas; `resolve_operator`/`operator_from_row` siguen siendo los únicos constructores.
 - `ConditionInput::compile` valida los 8 nuevos contratos (400 en patrones irresolubles); la lectura descarta con diagnóstico las filas irresolubles (fail-safe).
-- El catálogo editable del frontend pasa de **nueve a dieciséis** operadores; los validadores de codificación ocultan el campo de patrón, como `@unconditionalMatch`.
+- El catálogo editable del frontend pasa de **nueve a diecisiete** operadores; los validadores de codificación ocultan el campo de patrón, como `@unconditionalMatch`.
 - **Sin migración de base de datos**: la columna `operator` de `rule_conditions` ya admite texto libre.
 
 ## Capabilities
