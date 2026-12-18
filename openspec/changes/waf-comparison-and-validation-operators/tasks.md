@@ -10,21 +10,21 @@ Checklist F2c-3, espejo del protocolo SDD+TDD del repo. Cada tarea es verificabl
 
 ## Fase 1 — RED (tests de contrato, fallan)
 
-- [ ] 1.1 Backend: tests de `condition_matches` por familia — comparadores (casa/no-casa/límites `@ge`/`@le`, `@eq` vs `@streq` con `010`/`10`, valor no numérico no casa + `debug!`, comparación entera no lexicográfica); validadores (byte fuera de rango, escape URL mal formado, UTF-8 inválido, valor limpio no casa).
-- [ ] 1.2 Backend: tests de `compile` — 400 en patrón no entero (los 5 comparadores), token mal formado/fuera de 0-255/lista vacía en `@validateByteRange`, patrón no vacío en los validadores de codificación, cualquiera de los 8 sobre `is_tor`.
-- [ ] 1.3 Backend: ciclo escritura-lectura — canonicidad (` 100 `→`100`, `10, 13, 32-126`→`10,13,32-126`), round-trip estable, descartes con diagnóstico (fila `@gt`/`abc`, fila `@validateUtf8Encoding` con patrón).
-- [ ] 1.4 Backend: `name()`/`pattern()` canónicos de las 8 variantes; modo simple intacto (proyección solo `@rx`/`@truthy`).
-- [ ] 1.5 Frontend: tests del catálogo (18 totales / 17 editables, `@rx` defecto) y del editor (patrón oculto en los validadores de codificación; validación cliente de entero/rangos/patrón vacío).
-- [ ] 1.6 Ejecutar suites y confirmar RED (fallan solo los tests nuevos; el legado sigue GREEN).
+- [x] 1.1 Backend: tests de `condition_matches` por familia — comparadores (casa/no-casa/límites `@ge`/`@le`, `@eq` vs `@streq` con `010`/`10`, valor no numérico no casa + `debug!`, comparación entera no lexicográfica); validadores (byte fuera de rango, escape URL mal formado, UTF-8 inválido, valor limpio no casa).
+- [x] 1.2 Backend: tests de `compile` — 400 en patrón no entero (los 5 comparadores), token mal formado/fuera de 0-255/lista vacía en `@validateByteRange`, patrón no vacío en los validadores de codificación, cualquiera de los 8 sobre `is_tor`.
+- [x] 1.3 Backend: ciclo escritura-lectura — canonicidad (` 100 `→`100`, `10, 13, 32-126`→`10,13,32-126`), round-trip estable, descartes con diagnóstico (fila `@gt`/`abc`, fila `@validateUtf8Encoding` con patrón).
+- [x] 1.4 Backend: `name()`/`pattern()` canónicos de las 8 variantes; modo simple intacto (proyección solo `@rx`/`@truthy`).
+- [x] 1.5 Frontend: tests del catálogo (18 totales / 17 editables, `@rx` defecto) y del editor (patrón oculto en los validadores de codificación; validación cliente de entero/rangos/patrón vacío).
+- [x] 1.6 Ejecutar suites y confirmar RED (fallan solo los tests nuevos; el legado sigue GREEN).
 
 ## Fase 2 — GREEN (implementación mínima)
 
-- [ ] 2.1 Backend: variantes `Operator` (D1) + `name()`/`pattern()` + parseo canónico.
-- [ ] 2.2 Backend: `resolve_operator` (escritura) y `operator_from_row` (lectura) con descartes diagnostics.
-- [ ] 2.3 Backend: `ConditionInput::compile` — validaciones de D2/D3 (400).
-- [ ] 2.4 Backend: `condition_matches` — ramas de los 8 operadores (D2/D3/D4).
-- [ ] 2.5 Frontend: `ConditionOperator`, `CONDITION_OPERATORS`, editor (patrón oculto, validación cliente).
-- [ ] 2.6 Ejecutar suites: todo GREEN. `cargo test` 0 fallos; `cargo clippy --lib --bins -- -D warnings` exit 0; `cargo fmt -- --check` 0; `pnpm vitest run`, `pnpm tsc -b`, `pnpm eslint .` en 0; `cargo clippy --all-targets` ≤ baseline.
+- [x] 2.1 Backend: variantes `Operator` (D1) + `name()`/`pattern()` + parseo canónico.
+- [x] 2.2 Backend: `resolve_operator` (escritura) y `operator_from_row` (lectura) con descartes diagnostics.
+- [x] 2.3 Backend: `ConditionInput::compile` — validaciones de D2/D3 (400).
+- [x] 2.4 Backend: `condition_matches` — ramas de los 8 operadores (D2/D3/D4).
+- [x] 2.5 Frontend: `ConditionOperator`, `CONDITION_OPERATORS`, editor (patrón oculto, validación cliente).
+- [x] 2.6 Ejecutar suites: todo GREEN. `cargo test` 0 fallos; `cargo clippy --lib --bins -- -D warnings` exit 0; `cargo fmt -- --check` 0; `pnpm vitest run`, `pnpm tsc -b`, `pnpm eslint .` en 0; `cargo clippy --all-targets` ≤ baseline.
 
 ## Fase 3 — REFACTOR + auditoría
 
