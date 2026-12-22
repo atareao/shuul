@@ -1,9 +1,61 @@
 # Changelog
+## [0.26.0] - 2026-12-22
+
+### Bug Fixes
+
+- *(clippy)* Map_or_else en dos sitios preexistentes
+
+### Documentation
+
+- Documenta las colecciones de condición avanzadas
+- *(openspec)* Archiva el change waf-collections
+- *(openspec)* Change proposal F2b-3 — IS_TOR como colección booleana con operador @truthy
+- *(waf)* Documenta IS_TOR como colección booleana y @truthy (F2b-3)
+- *(openspec)* Archiva el change is-tor-collection (F2b-3)
+- *(openspec)* Change proposal F2c-1 — operadores de cadena y selector de operador
+- *(waf)* Los operadores de cadena en AGENTS, USER-GUIDE y WAF-ROADMAP
+- *(openspec)* Archiva el change waf-string-operators (F2c-1)
+- *(agents)* Extrae la referencia detallada a docs/ y aligera AGENTS.md
+- Handoff de sesión (F2c-2 completada, PR #152 abierto)
+- *(openspec)* Change F2c-3 waf-comparison-and-validation-operators aprobado
+- Handoff de sesión (F2c-3 spec aprobada, pendiente TDD)
+- *(openspec)* Corregir recuento del catálogo editable (16→17, la enumeración manda)
+- *(openspec)* Marcar tareas 1.1-1.6 y 2.1-2.6 de F2c-3
+- *(waf)* Documentar los 8 operadores de F2c-3 (arquitectura, frontend, guía y roadmap) (Fase 4)
+- *(openspec)* Archivar F2c-3 y consolidar deltas en specs (Fase 5)
+- *(handoff)* Cerrar F2c-3, archivar PLAN-001 y actualizar relevo
+
+### Features
+
+- *(waf)* Colecciones de condición con clave y modo avanzado
+- *(rules)* Editor de condiciones avanzadas en el diálogo de regla (F2b-2b)
+- *(waf)* IS_TOR como colección booleana con operador @truthy (F2b-3)
+- *(waf)* Operadores de cadena en la autoría avanzada de reglas
+- *(waf)* Operadores @pm e @ipMatch en la autoría avanzada de reglas
+- *(frontend)* GREEN — catálogo de 17 operadores, patrón oculto en validadores de codificación y validación cliente (F2c-3)
+- *(backend)* GREEN — 8 operadores de comparación y validación (parseo i64 estricto, validadores de formato, descartes con diagnóstico) (F2c-3)
+
+### Other
+
+- Renovate vigila las dependencias
+
+### Refactor
+
+- *(waf)* Deduplicar ramas de comparadores, comentarios canónicos y tests aislados (F2c-3, 3.1-3.3)
+
+### Testing
+
+- *(waf)* Contrato de los operadores de cadena y del editor
+- *(waf)* RED — tests de contrato de los 8 operadores de comparación y validación (F2c-3)
 ## [0.25.1] - 2026-11-13
 
 ### Documentation
 
 - Añado licencia MIT
+
+### Miscellaneous Tasks
+
+- Release v0.25.1
 ## [0.25.0] - 2026-10-25
 
 ### Documentation
