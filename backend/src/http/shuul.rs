@@ -434,7 +434,8 @@ pub async fn shuul(
 mod tests {
     use crate::models::log_collector::{LOG_COLLECTOR, TEST_LOCK};
     use crate::models::{
-        AppState, BanManager, CacheRule, GeoIpService, NewRequest, Rule, Settings, StatsCollector,
+        AppState, BanManager, CacheRule, GeoIpService, IpListStore, NewRequest, Rule, Settings,
+        StatsCollector,
     };
     use axum::extract::State;
     use axum::response::IntoResponse;
@@ -721,6 +722,7 @@ mod tests {
             rate_limiter: Mutex::new(HashMap::new()),
             settings: Mutex::new(settings),
             pending_bans: Mutex::new(Vec::new()),
+            ip_list_store: IpListStore::empty(),
             oidc_metadata: tokio::sync::RwLock::new(None),
             jwt_validator: tokio::sync::RwLock::new(None),
             oidc_states: tokio::sync::Mutex::new(HashMap::new()),
@@ -857,6 +859,7 @@ mod tests {
             rate_limiter: Mutex::new(HashMap::new()),
             settings: Mutex::new(settings),
             pending_bans: Mutex::new(Vec::new()),
+            ip_list_store: IpListStore::empty(),
             oidc_metadata: tokio::sync::RwLock::new(None),
             jwt_validator: tokio::sync::RwLock::new(None),
             oidc_states: tokio::sync::Mutex::new(HashMap::new()),

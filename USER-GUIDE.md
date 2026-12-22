@@ -167,6 +167,145 @@ Two warnings. The pipeline is applied **once**, not until the value stops changi
 
 When a rule declares a pipeline and restricts at least one field, the audit log records under the `"matched"` key the **transformed** value that matched, which lets you tune a rule without guessing why it matched.
 
+### Advanced conditions (API)
+
+The rule dialog authors the matching set in either of two forms, and the API accepts both. The **simple** form is the 14 fields; the **advanced** form authors the set condition by condition, from the dialog's **Conditions** tab. The API is additive and opt-in: the client picks the form by whether it sends the `conditions` field.
+
+- **`conditions` absent or null → simple mode.** The set is projected from the 14 fields, exactly as the dialog does.
+- **`conditions` present (even an empty list) → advanced mode.** The list **is** the persisted set; the 14 fields are stored as they come and take no part in matching.
+
+Each condition is `{collection, key, transformations, operator, pattern}`. On top of the 14 fields, the vocabulary adds six collections:
+
+| Collection | Key | What it reads |
+|---|---|---|
+| `request_cookies` | **required** — the cookie name | that cookie's value, from the `Cookie` header |
+| `request_headers` | **required** — the header name | that header's value; the name is matched case-insensitively and stored lowercase |
+| `args_get` | **required** — the query argument name | that argument's value, one by one and **raw** (still percent-encoded, like `query`) |
+| `request_basename` | forbidden | the last non-empty segment of the path |
+| `request_extension` | forbidden | the substring after the last dot of the basename, when the dot is not the first character |
+| `is_tor` | forbidden | whether the request comes from a known Tor exit node — a boolean, not a string |
+
+`key` is mandatory exactly when the collection requires it and rejected otherwise. Any other rejection — unknown collection, a pattern that does not compile, `transformations` that do not resolve, an `operator` that is not valid for its collection, or a pattern that does not fit its operator — is a `400` and the rule is **not** stored. `operator` is optional and defaults to `@rx`. Seventeen operators are selectable — `@rx` (regular expression), `@contains`, `@streq`, `@beginsWith`, `@endsWith`, `@within`, `@pm`, `@ipMatch`, `@unconditionalMatch`, the five numeric comparators `@gt`/`@ge`/`@lt`/`@le`/`@eq`, and the three format validators `@validateByteRange`/`@validateUrlEncoding`/`@validateUtf8Encoding` — and `@truthy` is the boolean operator, accepted **only** for the `is_tor` collection (no pattern, no key, no transformations). See **Matching operators** below for what each one does.
+
+A keyed collection is resolved **by name**: `request_cookies[PHPSESSID]` is the evidence key a cookie condition logs, so two conditions over the same collection with different keys are told apart in the audit log.
+
+Two things to know:
+
+- **Keyed collections are WAF-only for now.** Cookies and headers come from the request's header map, which the WAF (Traefik `forwardAuth`) receives in full but the Jail pipeline's access-log payload does not carry. A Jail rule that restricts `request_cookies`, `request_headers` or `args_get` sees no value and never matches. `request_basename`, `request_extension` and the query arguments are derived from the path and the query — which the access log does carry — so they work in **both** pipelines. See the Self-Hosting guide, §2.16.
+- **Duplicate names: the last one wins.** If a query string repeats a name (`?id=1&id=2`), the argument holds `2`; if the same header name appears twice, its last value wins; cookies from several `Cookie` headers are merged with the same last-wins rule for a repeated name.
+
+Example — deny any request carrying a `PHPSESSID` cookie whose value is exactly `deadbeef`:
+
+```json
+{
+  "name": "killed-session",
+  "pipeline": "waf",
+  "mode": "enforce",
+  "allow": false,
+  "conditions": [
+    { "collection": "request_cookies", "key": "PHPSESSID", "pattern": "^deadbeef$" }
+  ]
+}
+```
+
+Read a rule back and you get the same `conditions` array — each entry with its `"operator"` (one of the seventeen selectable operators, or `@truthy` for an `is_tor` condition) and the canonicalised `transformations` — so a read–edit–PATCH round trip is stable.
+
+#### The Tor filter
+
+`is_tor` is the one boolean collection. It holds whether the client address is a known Tor exit node, and it is compared with the boolean operator `@truthy`. The condition passes **only when the request actually comes from a known Tor exit node** — that is, when the answer is exactly `true`. When it is `false`, or when the answer is unknown (the exit list has not loaded yet, or the address does not parse as an IP), the condition does not pass and a debug line names the collection and the rule. A Tor condition carries **no pattern and no key**: there is nothing to match against, only a yes/no answer. Its transformation pipeline is empty by contract, and it adds nothing to the audit event — the shape of the event does not change.
+
+```json
+{
+  "name": "tor-only",
+  "pipeline": "waf",
+  "mode": "enforce",
+  "allow": false,
+  "conditions": [
+    { "collection": "is_tor", "operator": "@truthy" }
+  ]
+}
+```
+
+In **simple** mode the historical **Tor Exit Node** toggle still projects to exactly this condition, so the observable behaviour does not change. In **advanced** mode the collection list offers `is_tor`: pick it and the operator is fixed to `@truthy`, with the pattern, key and transformation controls hidden.
+
+#### The Conditions tab
+
+The rule dialog authors both forms from its **Conditions** tab, through a Simple / Advanced switch:
+
+- **Simple** is the historical form: the 14 fields, and `conditions` is left out of the request (the backend projects the 14 fields).
+- **Advanced** authors an ordered list of conditions. Each row offers the collection, the key — only when the collection requires it —, the transformation chips, the pattern, and the **operator**, chosen from the seventeen eligible operators and defaulting to `@rx`; picking `@unconditionalMatch` hides the pattern field (that operator takes no pattern), and for the `is_tor` collection the operator is a fixed `@truthy` with the pattern, key and transformation controls hidden. `Add condition` appends an empty row and `Remove` drops one. The list travels as `conditions`, **even when it is empty**. The tabs of the 14 fields (Network, Location, Request) are disabled, with a note that those fields are stored but take no part in matching; they still travel in the request.
+
+Two transitions:
+
+- **Simple → Advanced** seeds the list by projecting the filled 14 fields, in canonical order: one condition per field with a non-empty pattern, carrying the rule's transformations. The Tor condition is seeded too, at the end of the list, whenever the rule's **Tor Exit Node** toggle is on.
+- **Advanced → Simple** asks for confirmation and, once confirmed, discards the list; the rule is then sent without `conditions`.
+
+A condition in a keyed collection (`request_cookies`, `request_headers`, `args_get`) with no key blocks saving and flags the row — red border and an inline message — instead of sending an invalid body. A text condition with an empty pattern blocks saving the same way; the only exception is `@unconditionalMatch`, whose contract is the empty pattern.
+
+When editing an existing rule the dialog infers the form: if the received `conditions` are exactly the projection of its 14 fields — including the Tor condition, when the toggle is on — it opens in **simple**, otherwise in **advanced**, seeded with the received conditions. The inference is lossless — whichever form it opens in, saving sends back the same set that was loaded.
+
+#### Matching operators
+
+Every condition compares the value — **after** its transformation pipeline has run, never the pattern itself — with one of seventeen operators. The operator is the row's choice in the Conditions tab, and the same vocabulary is accepted by the API:
+
+| Operator | The condition passes when… |
+|---|---|
+| `@rx` | the value matches the regular expression. The default, and the only operator the simple form ever produces. |
+| `@contains` | the value **contains** the pattern. Case-sensitive. |
+| `@streq` | the value is **exactly equal** to the pattern. Case-sensitive. |
+| `@beginsWith` | the value **starts with** the pattern. |
+| `@endsWith` | the value **ends with** the pattern. |
+| `@within` | the value is equal to **any one** of the pattern's comma-separated items. |
+| `@pm` | space-separated word list, case-insensitive ASCII; matches if the value contains any of the words. |
+| `@ipMatch` | comma-separated addresses/CIDR ranges; matches if the value is an IP address inside any of the networks; a non-IP value does not match. |
+| `@unconditionalMatch` | the collection is **present**, whatever its value. Takes no pattern. |
+| `@gt` | the value, parsed as a **strict integer**, is **greater than** the pattern (also a strict integer). A non-numeric value never matches. |
+| `@ge` | the value is **greater than or equal to** the pattern. |
+| `@lt` | the value is **less than** the pattern. |
+| `@le` | the value is **less than or equal to** the pattern. |
+| `@eq` | the value is **equal** to the pattern, compared as a **number** (`010` equals `10`). Takes a strict integer. |
+| `@validateByteRange` | **any byte** of the value falls **outside** the pattern's allowed ranges. It is a detector of the malformed value, not a match against a pattern. |
+| `@validateUrlEncoding` | the value has a `%` **not** followed by exactly two hex digits. Takes no pattern. |
+| `@validateUtf8Encoding` | the value's bytes are **not** valid UTF-8. Takes no pattern. |
+
+`@truthy` is not in this list: it is the fixed operator of the boolean `is_tor` collection (see **The Tor filter** above), with no selector and no pattern.
+
+`@within` is the mirror image of `@contains` — the needle and the haystack swap places:
+
+- `@contains` with pattern `GET` passes when the value is `GET, POST` (the value contains `GET`).
+- `@within` with pattern `GET, POST` passes when the value is `GET` (the value is one of the pattern's items).
+
+```json
+{
+  "conditions": [
+    { "collection": "method", "operator": "@within", "pattern": "GET,POST" },
+    { "collection": "user_agent", "operator": "@pm", "pattern": "curl wget nikto" },
+    { "collection": "ip_address", "operator": "@ipMatch", "pattern": "10.0.0.0/8,192.168.1.100" }
+  ]
+}
+```
+
+The numeric comparators and the format validators travel the same way:
+
+```json
+{
+  "conditions": [
+    { "collection": "user_agent", "operator": "@eq", "pattern": "10" },
+    { "collection": "query", "operator": "@validateUrlEncoding", "pattern": "" },
+    { "collection": "x_request_id", "operator": "@validateByteRange", "pattern": "32-126" }
+  ]
+}
+```
+
+Things to keep in mind:
+
+- **`@within` takes a comma-separated list.** Items are trimmed of surrounding spaces, so `GET, POST` and `GET ,POST` mean the same. But an **empty item nullifies the whole condition**: a stray comma (`GET,,POST`) makes the condition fail for every value — an empty item is **not** a wildcard, so mind the commas.
+- **`@pm` takes a space-separated word list.** Matching is case-insensitive (ASCII), so a pattern containing `curl` matches a `Curl/8.0` user agent; empty items are dropped, so a pattern of only spaces is rejected with a `400`.
+- **`@ipMatch` takes comma-separated addresses and CIDR ranges.** A bare address gets the full mask implicitly (`192.168.1.100` means `192.168.1.100/32`); an item that does not parse is a `400`, and a request value that is not an IP never matches.
+- **`@unconditionalMatch` matches any present value**, but does **not** match an absent collection: if the request carries nothing for that collection, the condition fails. It takes an empty pattern, and the editor hides the pattern field for it.
+- **The numeric comparators take a strict integer.** `@gt`/`@ge`/`@lt`/`@le`/`@eq` parse both the pattern and the value as a strict decimal integer (surrounding spaces trimmed, optional sign, digits only). The comparison is **numeric, never lexicographic**, so `@eq` with `10` matches `010`; unlike the string operator `@streq`, which compares characters. A value that is not an integer **never matches** and logs a debug line. An out-of-range pattern is a `400`.
+- **The `@validate*` operators detect the malformed value**, not a match against a pattern: they pass when the value is *broken*. `@validateByteRange` takes a comma-separated list of bytes or `min-max` ranges (`0`–`255`, `min ≤ max`) and passes when **any byte** falls outside them; `@validateUrlEncoding` passes on a `%` not followed by two hex digits; `@validateUtf8Encoding` passes when the bytes are not valid UTF-8. The latter two take an empty pattern and the editor hides the pattern field for them; a non-empty pattern is a `400`.
+
 ### Rule Modes
 
 | Mode | Behaviour |

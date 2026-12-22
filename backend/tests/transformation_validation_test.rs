@@ -47,8 +47,8 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use backend::http::rule_router;
 use backend::models::{
-    AppState, BanManager, CacheRule, GeoIpService, RateLimiter, Settings, StatsCollector,
-    TorService,
+    AppState, BanManager, CacheRule, GeoIpService, IpListStore, RateLimiter, Settings,
+    StatsCollector, TorService,
 };
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
@@ -99,6 +99,7 @@ fn build_app_state(pool: SqlitePool) -> Arc<AppState> {
         ban_manager: Mutex::new(BanManager::new(3600, false, vec![1], 86400, 30)),
         rate_limiter: Mutex::new(HashMap::<i32, RateLimiter>::new()),
         pending_bans: Mutex::new(Vec::new()),
+        ip_list_store: IpListStore::empty(),
         settings: Mutex::new(Settings::default()),
         oidc_metadata: tokio::sync::RwLock::new(None),
         jwt_validator: tokio::sync::RwLock::new(None),
@@ -424,7 +425,7 @@ async fn una_especificacion_irresoluble_no_entra_en_la_cache() {
     insert_rule_with_transformations(&pool, good, "waf", "urlDecodeUni").await;
 
     let (guard, sink) = capture_errors();
-    let loaded = CacheRule::read_all_active(&pool).await;
+    let loaded = CacheRule::read_all_active(&pool, &IpListStore::empty()).await;
     drop(guard);
 
     let loaded = loaded.unwrap_or_else(|error| {

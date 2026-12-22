@@ -223,8 +223,7 @@ pub async fn sso_status(
     let sso_configured = oidc_guard.is_some();
     let issuer_url = oidc_guard
         .as_ref()
-        .map(|m| m.issuer.clone())
-        .unwrap_or_default();
+        .map_or_else(String::new, |m| m.issuer.clone());
     drop(oidc_guard);
 
     let value = serde_json::json!({

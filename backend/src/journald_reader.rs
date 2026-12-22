@@ -2283,6 +2283,7 @@ mod tests_docker_frames {
         DecodedFrame, DockerFrameDecoder, DockerStream, JournalError, parse_traefik_access_log,
         split_timestamp_prefix,
     };
+    use serial_test::serial;
     use std::sync::{Arc, Mutex};
 
     // ── fixtures ──
@@ -2465,6 +2466,7 @@ mod tests_docker_frames {
     // ── 2.2: stdout frente a stderr ──
 
     #[test]
+    #[serial]
     fn test_stdout_and_stderr_are_told_apart_by_the_frame_header() {
         let stdout_line = access_log_line(401, "/api/login");
         // Traefik writes its own logs to stderr; they are not access logs.
@@ -3032,6 +3034,7 @@ mod tests_task7 {
     use crate::models::{AppState, BanManager, GeoIpService, Settings, StatsCollector, TorService};
     use http::header;
     use maxminddb::Reader;
+    use serial_test::serial;
     use sqlx::sqlite::SqlitePoolOptions;
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
@@ -3263,6 +3266,7 @@ mod tests_task7 {
                 log_all_requests: "all".to_string(),
             }),
             pending_bans: Mutex::new(Vec::new()),
+            ip_list_store: crate::models::ip_list::IpListStore::empty(),
             oidc_metadata: tokio::sync::RwLock::new(None),
             jwt_validator: tokio::sync::RwLock::new(None),
             oidc_states: tokio::sync::Mutex::new(HashMap::new()),
@@ -4203,6 +4207,7 @@ mod tests_task7 {
     // devuelve.
 
     #[tokio::test]
+    #[serial]
     async fn test_run_survives_a_missing_docker_socket() {
         let socket = TempSocketPath::new();
         let (logs, _subscriber) = capture_logs_while_running();
@@ -4244,6 +4249,7 @@ mod tests_task7 {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_run_survives_an_unreachable_docker_proxy() {
         let (logs, _subscriber) = capture_logs_while_running();
 
@@ -4283,6 +4289,7 @@ mod tests_task7 {
     }
 
     #[tokio::test]
+    #[serial]
     async fn test_run_survives_a_container_that_does_not_exist() {
         let socket = TempSocketPath::new();
         let (logs, _subscriber) = capture_logs_while_running();
@@ -5675,6 +5682,7 @@ mod tests_task7 {
     /// nombra el backend y el endpoint, y que ahora también debe nombrar la
     /// variable a corregir.
     #[tokio::test]
+    #[serial]
     async fn test_a_docker_url_without_a_scheme_names_the_variable() {
         let (logs, _guard) = capture_logs_while_running();
         let reader =
@@ -5706,6 +5714,7 @@ mod tests_task7 {
 
     /// 2.6 (gatewayd) — el mismo contrato para `SHUUL_JOURNALD_URL`.
     #[tokio::test]
+    #[serial]
     async fn test_a_gateway_url_without_a_scheme_names_the_variable() {
         let (logs, _guard) = capture_logs_while_running();
         let reader =
@@ -5739,6 +5748,7 @@ mod tests_task7 {
     /// nombra (con `http://` el comportamiento ya existe hoy y aquí queda como
     /// guarda de regresión).
     #[test]
+    #[serial]
     fn test_the_base_path_is_ignored_with_a_warning_over_the_tcp_alias() {
         let (logs, _guard) = capture_logs_while_running();
         let reader = JournaldReader::from_values(
@@ -5776,6 +5786,7 @@ mod tests_task7 {
     /// 2.7 (http) — guarda de regresión: con `http://` el path base ya se ignora
     /// hoy, con la misma forma de petición y el mismo aviso.
     #[test]
+    #[serial]
     fn test_the_base_path_is_ignored_with_a_warning_over_http() {
         let (logs, _guard) = capture_logs_while_running();
         let reader = JournaldReader::from_values(
@@ -5812,6 +5823,7 @@ mod tests_task7 {
     /// `retry_delay` y no devuelve error fatal, ni con `https`, ni con un
     /// esquema desconocido, ni con una URL sin esquema.
     #[tokio::test]
+    #[serial]
     async fn test_rejected_urls_are_recoverable_not_fatal() {
         for (label, url) in [
             ("https", "https://journald.example:19531"),
@@ -5920,6 +5932,7 @@ mod tests_task8 {
     }
 
     #[test]
+    #[serial]
     fn test_from_values_socket_takes_precedence_over_url_and_warns() {
         let logs = capture_logs(|| {
             let reader = JournaldReader::from_values(
@@ -5943,6 +5956,7 @@ mod tests_task8 {
     }
 
     #[test]
+    #[serial]
     fn test_from_values_socket_only_does_not_warn() {
         let logs = capture_logs(|| {
             let _ = JournaldReader::from_values(
@@ -6175,6 +6189,7 @@ mod tests_task8 {
     }
 
     #[test]
+    #[serial]
     fn test_from_values_warns_and_hides_an_ignored_base_path() {
         let logs = capture_logs(|| {
             let reader = JournaldReader::from_values(
@@ -6197,6 +6212,7 @@ mod tests_task8 {
     }
 
     #[test]
+    #[serial]
     fn test_from_values_does_not_warn_for_a_plain_url() {
         let logs = capture_logs(|| {
             let _ = JournaldReader::from_values(
@@ -6214,6 +6230,7 @@ mod tests_task8 {
     }
 
     #[test]
+    #[serial]
     fn test_from_values_warns_and_hides_an_ignored_docker_base_path() {
         let logs = capture_logs(|| {
             let reader = JournaldReader::from_values(
@@ -6255,6 +6272,7 @@ mod tests_task8 {
     }
 
     #[test]
+    #[serial]
     fn test_from_values_does_not_warn_for_a_plain_docker_url() {
         let logs = capture_logs(|| {
             let _ = JournaldReader::from_values(
@@ -6272,6 +6290,7 @@ mod tests_task8 {
     }
 
     #[test]
+    #[serial]
     fn test_from_values_warns_about_the_ignored_docker_url() {
         let logs = capture_logs(|| {
             let reader = JournaldReader::from_values(

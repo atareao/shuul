@@ -1,0 +1,97 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "baseBranchPatterns": [
+    "develop"
+  ],
+  "timezone": "Europe/Madrid",
+  "schedule": [
+    "before 6am on monday"
+  ],
+  "dependencyDashboard": true,
+  "prConcurrentLimit": 5,
+  "automerge": false,
+  "platformAutomerge": false,
+  "packageRules": [
+    {
+      "automerge": true,
+      "description": "Parches de crates agrupados en un solo PR, con automerge si el CI pasa",
+      "groupName": "cargo patch updates",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchUpdateTypes": [
+        "patch"
+      ],
+      "platformAutomerge": false
+    },
+    {
+      "automerge": true,
+      "description": "Parches npm agrupados en un solo PR, con automerge si el CI pasa",
+      "groupName": "npm patch updates",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchUpdateTypes": [
+        "patch"
+      ],
+      "platformAutomerge": false
+    },
+    {
+      "automerge": true,
+      "description": "Menores con automerge si el CI pasa (los crates 0.x se excluyen en una regla posterior)",
+      "matchUpdateTypes": [
+        "minor"
+      ],
+      "platformAutomerge": false
+    },
+    {
+      "automerge": false,
+      "description": "Crates 0.x: en semver de Cargo un salto menor puede romper compatibilidad, revisión manual",
+      "matchCurrentVersion": "/^0\\./",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchUpdateTypes": [
+        "minor"
+      ]
+    },
+    {
+      "automerge": false,
+      "description": "Imágenes base Docker/Compose: el CI de PR no construye la imagen, revisión manual",
+      "matchManagers": [
+        "dockerfile",
+        "docker-compose"
+      ]
+    },
+    {
+      "automerge": false,
+      "description": "Imágenes base Docker/Compose agrupadas por parche/menor para reducir ruido",
+      "groupName": "docker image updates",
+      "matchManagers": [
+        "dockerfile",
+        "docker-compose"
+      ],
+      "matchUpdateTypes": [
+        "patch",
+        "minor"
+      ]
+    },
+    {
+      "automerge": false,
+      "description": "Mayores siempre a revisión manual",
+      "matchUpdateTypes": [
+        "major"
+      ]
+    },
+    {
+      "description": "Heredado de .github/dependabot.yml: la 0.5.x convierte react-refresh/only-export-components en errores sobre los componentes de clase con withTranslation; levantarlo exige partir exports y la regla solo afecta a HMR en desarrollo",
+      "enabled": false,
+      "matchPackageNames": [
+        "eslint-plugin-react-refresh"
+      ]
+    }
+  ]
+}

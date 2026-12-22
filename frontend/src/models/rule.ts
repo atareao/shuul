@@ -25,8 +25,266 @@ export default interface Rule {
   rate_limit_profile_id?: number;
   rate_limit_profile_name?: string;
   active?: number;
+  conditions?: Condition[];
   created_at?: Date;
   updated_at?: Date;
+}
+
+/**
+ * Una colección del conjunto ordenado de condiciones que evalúa el backend.
+ *
+ * Son las 20: las 14 de campo —una por columna restringible del modo simple—, las
+ * cinco que introduce el editor avanzado y la booleana `is_tor`. Tres de ellas —la
+ * cookie, la cabecera y el argumento del query— identifican un valor **por
+ * nombre**, así que exigen una clave; las otras dos (`request_basename` y
+ * `request_extension`) se resuelven del camino y no la llevan.
+ *
+ * `is_tor` no se resuelve por el texto de la petición sino desde la columna
+ * homónima de la regla.
+ *
+ * El tipo es la unión literal, no `string`, para que el compilador vigile los
+ * catálogos y el editor: una colección inventada no compila.
+ */
+export type Collection =
+  | "ip_address"
+  | "protocol"
+  | "fqdn"
+  | "path"
+  | "query"
+  | "city_name"
+  | "country_name"
+  | "country_code"
+  | "user_agent"
+  | "method"
+  | "referer"
+  | "content_type"
+  | "accept_language"
+  | "x_request_id"
+  | "request_cookies"
+  | "request_headers"
+  | "args_get"
+  | "request_basename"
+  | "request_extension"
+  | "is_tor";
+
+/**
+ * Las 14 colecciones de campo, **en el orden canónico de evaluación**.
+ *
+ * El orden no es decorativo: es el orden en que el backend recorre los campos al
+ * proyectar una regla simple y, por tanto, el orden en que se emiten las
+ * condiciones. `projectConditions()` lo respeta para que cambiar de modo no
+ * reordene el conjunto persistido.
+ */
+export const FIELD_COLLECTIONS: readonly Exclude<Collection, "is_tor">[] = [
+  "ip_address",
+  "protocol",
+  "fqdn",
+  "path",
+  "query",
+  "city_name",
+  "country_name",
+  "country_code",
+  "user_agent",
+  "method",
+  "referer",
+  "content_type",
+  "accept_language",
+  "x_request_id",
+];
+
+/**
+ * Las 20 colecciones, con las 14 de campo primero —en orden canónico—, las cinco
+ * de F2b-2a después y la booleana `is_tor` al final.
+ *
+ * Es el catálogo que ofrece el selector del editor: un orden estable y predecible
+ * facilita localizar una colección a mano, aunque el test evite elegir por clic
+ * las que antd virtualiza al final de la lista.
+ */
+export const CONDITION_COLLECTIONS: readonly Collection[] = [
+  ...FIELD_COLLECTIONS,
+  "request_cookies",
+  "request_headers",
+  "args_get",
+  "request_basename",
+  "request_extension",
+  "is_tor",
+];
+
+/**
+ * Las tres colecciones cuyo valor se resuelve por nombre y, por tanto, exigen
+ * clave. Vive fuera de `collectionRequiresKey` para poder reutilizarse en
+ * validaciones sin volver a enumerarlas.
+ */
+const KEYED_COLLECTIONS: readonly Collection[] = [
+  "request_cookies",
+  "request_headers",
+  "args_get",
+];
+
+/**
+ * ¿La colección exige clave?
+ *
+ * Verdadero exactamente para `request_cookies`, `request_headers` y `args_get`:
+ * son las únicas cuyo valor se identifica por el nombre de la cookie, de la
+ * cabecera o del argumento del query. El editor lo usa para mostrar —y exigir—
+ * el Input «Key» sólo donde tiene sentido, y el serializador lo usa para decidir
+ * si `key` viaja con la clave o como `null`.
+ */
+export function collectionRequiresKey(collection: Collection): boolean {
+  return KEYED_COLLECTIONS.includes(collection);
+}
+
+/**
+ * Los dieciocho nombres canónicos de operador que la API admite en
+ * `conditions[].operator`.
+ *
+ * Dieciséis de ellos son **editables** —el regex histórico `@rx`, los seis
+ * operadores de cadena de Coraza, los dos de F2c-2 (`@pm` e `@ipMatch`),
+ * los cinco comparadores numéricos de F2c-3 (`@gt`, `@ge`, `@lt`, `@le`, `@eq`),
+ * y los tres validadores de F2c-3 (`@validateByteRange`, `@validateUrlEncoding`,
+ * `@validateUtf8Encoding`)— y el decimoctavo, `@truthy`, es el operador **fijo**
+ * de la colección booleana `is_tor`: no es una elección, sino la única forma de
+ * decir «el booleano es verdadero». El tipo es la unión literal, no `string`,
+ * para que el compilador vigile el catálogo y el editor: un operador inventado no
+ * compila.
+ */
+export type ConditionOperator =
+  | "@rx"
+  | "@contains"
+  | "@streq"
+  | "@beginsWith"
+  | "@endsWith"
+  | "@within"
+  | "@unconditionalMatch"
+  | "@pm"
+  | "@ipMatch"
+  | "@gt"
+  | "@ge"
+  | "@lt"
+  | "@le"
+  | "@eq"
+  | "@validateByteRange"
+  | "@validateUrlEncoding"
+  | "@validateUtf8Encoding"
+  | "@truthy";
+
+/**
+ * El operador de una fila del editor: los diecisiete editables, sin `@truthy`.
+ *
+ * La booleana `is_tor` fija su operador al serializar y su fila no ofrece
+ * selector, así que el borrador de una fila nunca elige `@truthy`.
+ */
+export type EditableConditionOperator = Exclude<ConditionOperator, "@truthy">;
+
+/**
+ * Los diecisiete operadores editables, con `@rx` primero.
+ *
+ * Es el catálogo del selector de operador del editor —`@rx` por defecto, los
+ * seis operadores de cadena de Coraza, los dos de F2c-2, los cinco comparadores
+ * numéricos de F2c-3 y los tres validadores de F2c-3—, declarado en el mismo
+ * estilo que `CONDITION_COLLECTIONS`: un orden estable y predecible. `@pm`
+ * compara contra una lista de palabras separadas por espacios sin distinguir
+ * mayúsculas, e `@ipMatch` contra una lista de direcciones y rangos CIDR
+ * separados por comas. Los comparadores numéricos (`@gt`, `@ge`, `@lt`, `@le`,
+ * `@eq`) esperan un entero. `@validateByteRange` espera una lista de bytes y
+ * rangos `min-max` separados por comas. `@validateUrlEncoding` y
+ * `@validateUtf8Encoding` no toman patrón (se envía vacío). `@truthy` **no**
+ * aparece: la fila `is_tor` lo fija sin ofrecer elección.
+ */
+export const CONDITION_OPERATORS: readonly EditableConditionOperator[] = [
+  "@rx",
+  "@contains",
+  "@streq",
+  "@beginsWith",
+  "@endsWith",
+  "@within",
+  "@unconditionalMatch",
+  "@pm",
+  "@ipMatch",
+  "@gt",
+  "@ge",
+  "@lt",
+  "@le",
+  "@eq",
+  "@validateByteRange",
+  "@validateUrlEncoding",
+  "@validateUtf8Encoding",
+];
+
+/**
+ * Una condición ya compilada, en su forma serializada: la misma que lee y escribe
+ * la API.
+ *
+ * `key` es `null` —no `undefined`— en las colecciones sin clave, de modo que el
+ * cuerpo JSON lleva la clave **presente** y nula, que es lo que el backend espera
+ * deserializar. `operator` es opcional porque la API lo omite cuando vale `@rx`,
+ * y la colección `is_tor` lleva siempre su operador fijo `@truthy`.
+ */
+export interface Condition {
+  collection: Collection;
+  key?: string | null;
+  transformations: string;
+  operator?: ConditionOperator;
+  pattern: string;
+}
+
+/**
+ * La forma proyectable de una regla: los 14 campos de campo más la pipeline de
+ * transformaciones y el booleano `is_tor`.
+ *
+ * Se declara como `Partial<Record<…>>` y no como `Rule` para que la proyección
+ * pueda invocarse también con los valores sueltos del formulario, que son
+ * `Record<string, unknown>`. `is_tor` es la única colección que no se resuelve
+ * desde una columna de texto, así que se declara aparte con su tipo booleano.
+ */
+export type ProjectableFields = Partial<
+  Record<Exclude<Collection, "is_tor"> | "transformations", string>
+> & { is_tor?: boolean };
+
+/**
+ * Proyecta los 14 campos planos al conjunto ordenado de condiciones, con el
+ * **mismo criterio que la API**.
+ *
+ * Recorre las 14 colecciones de campo en su orden canónico —no las claves del
+ * objeto, que vienen en el orden en que se escribieron— y emite una condición por
+ * cada campo con patrón no vacío tras `trim`. El patrón se copia **tal cual** se
+ * escribió: el `trim` sólo decide si el campo participa, no recorta el valor.
+ *
+ * Cuando la regla tiene `is_tor` activo añade, **al final**, la condición
+ * `is_tor`/`@truthy` —sin clave, sin transformaciones y con patrón vacío—, que es
+ * como el backend proyecta la columna booleana. `is_tor` falso o ausente no
+ * proyecta nada: es neutral, igual que la clausura histórica, que sólo decide con
+ * `Some(true)`.
+ *
+ * La pipeline de transformaciones se copia en cada condición de campo, y la
+ * cadena vacía es el valor por defecto cuando la regla no declara ninguna.
+ */
+export function projectConditions(rule: ProjectableFields): Condition[] {
+  const transformations = rule.transformations ?? "";
+  const conditions: Condition[] = [];
+  for (const collection of FIELD_COLLECTIONS) {
+    const pattern = rule[collection];
+    if (typeof pattern !== "string" || pattern.trim() === "") {
+      continue;
+    }
+    conditions.push({
+      collection,
+      key: null,
+      transformations,
+      operator: "@rx",
+      pattern,
+    });
+  }
+  if (rule.is_tor === true) {
+    conditions.push({
+      collection: "is_tor",
+      key: null,
+      transformations: "",
+      operator: "@truthy",
+      pattern: "",
+    });
+  }
+  return conditions;
 }
 
 /**

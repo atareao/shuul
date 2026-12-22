@@ -30,8 +30,8 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use backend::http::template_router;
 use backend::models::{
-    AppState, BanManager, CacheRule, GeoIpService, NewRequest, RateLimiter, Rule, Settings,
-    StatsCollector, TorService,
+    AppState, BanManager, CacheRule, GeoIpService, IpListStore, NewRequest, RateLimiter, Rule,
+    Settings, StatsCollector, TorService,
 };
 use backend::templates::{RuleTemplate, all_rule_templates};
 use serde_json::Value;
@@ -108,6 +108,7 @@ async fn build_app_state() -> Arc<AppState> {
         ban_manager: Mutex::new(BanManager::new(3600, false, vec![1], 86400, 30)),
         rate_limiter: Mutex::new(HashMap::<i32, RateLimiter>::new()),
         pending_bans: Mutex::new(Vec::new()),
+        ip_list_store: IpListStore::empty(),
         settings: Mutex::new(Settings::default()),
         oidc_metadata: tokio::sync::RwLock::new(None),
         jwt_validator: tokio::sync::RwLock::new(None),

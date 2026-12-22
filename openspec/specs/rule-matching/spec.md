@@ -201,7 +201,7 @@ Cuando la regla **no** case, NO SHALL emitirse evidencia alguna, aunque algún c
 
 ### Requirement: El matcheo recorre un conjunto de condiciones proyectadas desde la regla
 
-El matcher SHALL evaluar cada regla como un **conjunto ordenado de condiciones**. Una condición SHALL declarar la colección de la petición que restringe, la pipeline de transformaciones que se aplica a su valor antes de compararlo y el patrón con el que se compara.
+El matcher SHALL evaluar cada regla como un **conjunto ordenado de condiciones**. Una condición SHALL declarar la colección de la petición que restringe, la pipeline de transformaciones que se aplica a su valor antes de compararlo y el **operador** con el que se compara, que SHALL llevar consigo su propio patrón.
 
 Una regla SHALL casar cuando **todas** sus condiciones casen. El conjunto SHALL evaluarse en AND y **con cortocircuito**: la primera condición que no case SHALL detener la evaluación, de modo que el resultado y su evidencia describan la decisión que de verdad se tomó.
 
@@ -209,11 +209,11 @@ Una regla que **no** declare ninguna condición SHALL ser **neutral**: NO SHALL 
 
 El contrato de cada condición SHALL ser el mismo que el de los tres brazos del matcheo actual:
 
-- la colección restringida y presente → decide el patrón, aplicado al valor **transformado** por su pipeline;
+- la colección restringida y presente → decide el **operador** sobre el valor **transformado** por su pipeline;
 - la colección restringida y **ausente** → la condición NO SHALL cumplirse y SHALL emitirse el `debug!` que nombra la regla y la colección;
 - una colección que la regla **no** restringe → no genera condición: es neutral.
 
-El chequeo de `is_tor` NO SHALL formar parte del conjunto de condiciones: NO SHALL transformarse, NO SHALL compararse con un patrón, y SHALL seguir siendo el predicado booleano que decide por sí solo. Se modelará como colección cuando la lógica booleana lo permita.
+La colección booleana `is_tor` SHALL formar parte del conjunto de condiciones como una más, evaluada en AND y con cortocircuito con las demás. Su resolución SHALL ser la del booleano de la petición, no la de `request_value`.
 
 Este contrato SHALL ser el mismo para los dos pipelines: el WAF y el Jail comparten el matcher.
 
@@ -272,3 +272,434 @@ La clave con la que la evidencia anota el valor transformado SHALL seguir siendo
 - **WHEN** casa
 - **THEN** la evidencia SHALL anotarse bajo la clave `path`
 - **AND** NO SHALL anotarse bajo un nombre de colección
+
+### Requirement: El matcheo evalúa las colecciones nuevas con clave
+
+El matcheo SHALL evaluar las colecciones nuevas con las mismas reglas que las 14 actuales: la colección presente decide, la ausente no casa —con su diagnóstico de depuración que nombra la colección y la regla—, y la pipeline que la condición declare se aplica al valor antes de compararlo.
+
+Las colecciones **con clave** (`request_cookies`, `request_headers`, `args_get`) SHALL resolver el valor de la entrada cuyo nombre es la clave de la condición. Una condición con clave SHALL exigir que la colección tenga una entrada con ese nombre; si no la tiene, la colección SHALL considerarse ausente y la condición NO SHALL casar.
+
+La evidencia de una condición con clave SHALL usar una clave **compuesta** `colección[clave]` (por ejemplo `request_cookies[PHPSESSID]`) para no colisionar con otra condición de la misma colección. La evidencia de las 14 colecciones actuales y de `request_basename` y `request_extension` SHALL conservar su clave actual (el nombre de la colección).
+
+#### Scenario: Una condición de cookie casa por su nombre
+
+- **GIVEN** una regla con una condición de la colección `request_cookies` y clave `PHPSESSID`
+- **WHEN** la petición trae la cookie `PHPSESSID=abc`
+- **THEN** la condición SHALL evaluar el valor `abc` contra el patrón
+
+#### Scenario: Una cookie ausente no casa y se diagnostica
+
+- **GIVEN** una regla con una condición de la colección `request_cookies` y clave `PHPSESSID`
+- **WHEN** la petición no trae esa cookie
+- **THEN** la condición NO SHALL casar
+- **AND** SHALL emitirse un diagnóstico que nombre la colección y la regla
+
+#### Scenario: La evidencia distingue dos condiciones de la misma colección
+
+- **GIVEN** una regla con dos condiciones de la colección `request_headers` con claves distintas y pipeline no vacía
+- **WHEN** ambas casan
+- **THEN** la evidencia SHALL contener una entrada por clave, como `request_headers[authorization]` y `request_headers[x-api-key]`
+
+#### Scenario: La decisión del modo simple no cambia
+
+- **GIVEN** una regla descrita con los 14 campos actuales
+- **THEN** su resultado de matcheo y su evidencia SHALL ser idénticos a los de F2b-1
+
+### Requirement: La columna `is_tor` se proyecta a una condición booleana
+
+La proyección desde la representación simple SHALL incluir la columna `is_tor`: cuando `is_tor` sea `Some(true)` SHALL proyectar **exactamente una** condición de la colección `is_tor`, con operador `@truthy`, al final del conjunto —después de las condiciones de los 14 campos—. `Some(false)` y `None` NO SHALL proyectar ninguna condición: son **neutrales**, igual que la clausura histórica, que sólo decide con `Some(true)`.
+
+Proyectar el `false` a una condición invertiría el sentido de la regla y bloquearía todo el tráfico que no venga de Tor, así que el caso `Some(false)` SHALL cubrirse explícitamente.
+
+#### Scenario: `is_tor` verdadero proyecta una condición
+- **GIVEN** una regla con `is_tor = Some(true)` y dos campos restringidos
+- **THEN** la proyección SHALL contener las dos condiciones de los campos
+- **AND** SHALL contener una tercera condición `is_tor` con operador `@truthy`, la última
+
+#### Scenario: `is_tor = Some(false)` es neutral y no proyecta
+- **GIVEN** una regla con `is_tor = Some(false)`
+- **THEN** la proyección NO SHALL contener ninguna condición de `is_tor`
+
+#### Scenario: `is_tor` ausente no proyecta
+- **GIVEN** una regla con `is_tor = None`
+- **THEN** la proyección NO SHALL contener ninguna condición de `is_tor`
+
+### Requirement: El matcheo evalúa la colección booleana `is_tor`
+
+La colección `is_tor` SHALL resolver su valor desde el booleano `is_tor` de la petición, no desde `request_value`, que devuelve texto. El operador `@truthy` SHALL cumplirse **si y solo si** el booleano de la petición es exactamente `true`.
+
+`Some(true)` SHALL cumplir la condición. `Some(false)` y la ausencia (`None`) NO SHALL cumplirla y SHALL emitir el `debug!` que nombra la colección y la regla: la ausencia es el brazo fail-open, hermano del de los campos ausentes, e incluye el caso de un `TorService` sin cargar o de una dirección que no parsea como IP.
+
+La pipeline de la condición SHALL ser, por contrato, **vacía**: un booleano no se transforma. La colección NO SHALL anotar **evidencia** —decisión explícita, revisable—, de modo que la forma del evento de auditoría NO SHALL cambiar.
+
+#### Scenario: Una petición de Tor cumple la condición
+- **GIVEN** una regla con una condición `is_tor`/`@truthy` y una petición con `is_tor = Some(true)`
+- **THEN** la condición SHALL cumplirse
+
+#### Scenario: Una petición que no es Tor no cumple
+- **GIVEN** la misma regla y una petición con `is_tor = Some(false)`
+- **THEN** la condición NO SHALL cumplirse
+- **AND** la regla NO SHALL casar
+- **AND** SHALL emitirse el `debug!` que nombra la colección y la regla
+
+#### Scenario: La ausencia del dato es fail-open y diagnostica
+- **GIVEN** la misma regla y una petición con `is_tor = None` (TorService sin cargar o IP irresoluble)
+- **THEN** la condición NO SHALL cumplirse
+- **AND** la regla NO SHALL casar
+- **AND** SHALL emitirse el `debug!` que nombra la colección y la regla
+
+#### Scenario: La colección booleana no anota evidencia
+- **GIVEN** una regla con una condición `is_tor`/`@truthy` que casa
+- **THEN** NO SHALL emitirse evidencia para esa condición
+- **AND** la forma del evento de auditoría SHALL ser la misma que antes de esta sub-entrega
+
+### Requirement: El matcheo evalúa los operadores de cadena
+
+El conjunto de operadores del matcheo SHALL ser: `@rx` (regex), `@truthy` (booleano, solo para la colección `is_tor`), `@contains`, `@streq`, `@beginsWith`, `@endsWith`, `@within`, `@unconditionalMatch`, `@pm` (patrones múltiples con Aho-Corasick, insensible a mayúsculas), `@ipMatch` (direcciones y rangos CIDR), los cinco comparadores numéricos (`@gt`, `@ge`, `@lt`, `@le`, `@eq`) y los tres validadores de formato (`@validateByteRange`, `@validateUrlEncoding`, `@validateUtf8Encoding`). Cada condición SHALL declarar **exactamente un** operador, y el operador SHALL llevar consigo el patrón con el que compara: el matcheo NO SHALL recibir el patrón por otro camino.
+
+La decisión de un operador de cadena SHALL tomarse sobre el valor **ya transformado** por la pipeline de la condición —nunca sobre el patrón, que se usa tal como se compiló—, y SHALL tener esta semántica, idéntica a la de Coraza:
+
+- `@contains` SHALL casar cuando el valor **contenga** el patrón, con distinción de mayúsculas;
+- `@streq` SHALL casar cuando el valor sea **exactamente igual** al patrón, con distinción de mayúsculas;
+- `@beginsWith` SHALL casar cuando el valor **empiece por** el patrón, con distinción de mayúsculas;
+- `@endsWith` SHALL casar cuando el valor **termine por** el patrón, con distinción de mayúsculas;
+- `@within` SHALL casar cuando el **valor** (la aguja) sea igual a alguno de los elementos del **patrón** (el pajar), que es una **lista separada por comas**; los elementos SHALL recortarse de espacios antes de comparar y un elemento que quede vacío tras el recorte NO SHALL casar ningún valor: no SHALL comportarse como un comodín. Es el inverso de `@contains`, donde la aguja es el patrón;
+- `@unconditionalMatch` SHALL casar **siempre** que la colección esté presente, sea cual sea su valor, y SHALL exigir **patrón vacío**.
+
+La comparación insensible a mayúsculas NO SHALL ser una variante de operador: se obtiene con la transformación `t:lowercase`, que ya se aplica al valor.
+
+Una colección **ausente** NO SHALL casar con ninguno de estos operadores —tampoco con `@unconditionalMatch`— y SHALL emitir el `debug!` que nombra la colección y la regla: el brazo de la colección ausente precede al operador, porque una condición no puede decidir sobre un dato que la petición no trae.
+
+Los operadores de cadena SHALL anotar **evidencia** con el mismo contrato que `@rx`: solo cuando la condición case **y** su pipeline no esté vacía, bajo la clave de la colección —o la clave compuesta `colección[clave]`—, con el valor **transformado**. Con la pipeline vacía NO SHALL anotarse nada, y `@unconditionalMatch` SHALL seguir ese mismo contrato.
+
+Un operador de cadena SHALL ser válido para las colecciones de texto. Sobre la colección booleana `is_tor` SHALL ser **incoherente** y NO SHALL casar, con el diagnóstico que lo nombra: la colección booleana solo se compara con `@truthy`.
+
+La **negación** de una condición (`negate`) NO SHALL aplicarse en esta sub-entrega: toda condición decide en sentido afirmativo.
+
+#### Scenario: `@contains` casa cuando el valor contiene el patrón
+
+- **GIVEN** una regla con una condición de la colección `user_agent`, operador `@contains` y patrón `nikto`
+- **WHEN** la petición trae el `User-Agent` `Mozilla/5.0 (Nikto/2.5)`
+- **THEN** la condición NO SHALL casar, porque la comparación distingue mayúsculas
+- **AND** con el `User-Agent` `nikto/2.5` la condición SHALL casar
+
+#### Scenario: `@streq` casa solo con la igualdad exacta
+
+- **GIVEN** una regla con una condición de la colección `method`, operador `@streq` y patrón `POST`
+- **WHEN** la petición trae el método `POST`
+- **THEN** la condición SHALL casar
+- **AND** con el método `POSTX` o con el método `post` la condición NO SHALL casar
+
+#### Scenario: `@beginsWith` casa por el principio y no por el final
+
+- **GIVEN** una regla con una condición de la colección `path`, operador `@beginsWith` y patrón `/admin`
+- **WHEN** la petición trae el path `/admin/users`
+- **THEN** la condición SHALL casar
+- **AND** con el path `/wp-admin` la condición NO SHALL casar
+
+#### Scenario: `@endsWith` casa por el final y no por el principio
+
+- **GIVEN** una regla con una condición de la colección `request_basename`, operador `@endsWith` y patrón `.exe`
+- **WHEN** la petición trae el basename `setup.exe`
+- **THEN** la condición SHALL casar
+- **AND** con el basename `setup.exe.txt` la condición NO SHALL casar
+
+#### Scenario: `@within` casa cuando el valor es uno de los elementos de la lista
+
+- **GIVEN** una regla con una condición de la colección `method`, operador `@within` y patrón `GET, POST, HEAD`
+- **WHEN** la petición trae el método `POST`
+- **THEN** la condición SHALL casar, porque el elemento se recorta antes de comparar
+- **AND** con el método `PUT` la condición NO SHALL casar
+
+#### Scenario: `@within` es el inverso de `@contains`
+
+- **GIVEN** una condición de la colección `method` con operador `@within` y patrón `GET,POST` y otra con operador `@contains` y el mismo patrón
+- **WHEN** la petición trae el método `GET`
+- **THEN** la primera SHALL casar, porque el valor es uno de los elementos del patrón
+- **AND** la segunda NO SHALL casar, porque el valor no contiene la cadena `GET,POST`
+
+#### Scenario: Un elemento vacío de `@within` no actúa como comodín
+
+- **GIVEN** una regla con una condición de la colección `method`, operador `@within` y patrón `GET,,POST`
+- **WHEN** la petición trae el método `PATCH`
+- **THEN** la condición NO SHALL casar, porque el elemento vacío del patrón no casa ningún valor
+
+#### Scenario: `@unconditionalMatch` casa siempre que la colección esté presente
+
+- **GIVEN** una regla con una condición de la colección `referer`, operador `@unconditionalMatch` y patrón vacío
+- **WHEN** la petición trae cualquier `Referer`
+- **THEN** la condición SHALL casar
+
+#### Scenario: La colección ausente no casa ni con `@unconditionalMatch`
+
+- **GIVEN** la misma regla y una petición que no trae el `Referer`
+- **THEN** la condición NO SHALL casar
+- **AND** la regla NO SHALL casar
+- **AND** SHALL emitirse el `debug!` que nombra la colección y la regla
+
+#### Scenario: Un operador de cadena que no casa detiene la conjunción
+
+- **GIVEN** una regla con una condición de `path` con operador `@beginsWith` y patrón `/api` que casa, y otra de `method` con operador `@streq` y patrón `POST` que no casa
+- **THEN** la regla NO SHALL casar
+- **AND** el cortocircuito SHALL detener el recorrido en la segunda condición
+
+#### Scenario: La pipeline se aplica al valor y nunca al patrón
+
+- **GIVEN** una regla con una condición de la colección `method`, operador `@streq`, patrón `get` y pipeline `lowercase`
+- **WHEN** la petición trae el método `GET`
+- **THEN** la condición SHALL casar, porque el valor se transforma antes de comparar
+- **AND** con el patrón `GET` la condición NO SHALL casar, porque el patrón no se transforma
+
+#### Scenario: La evidencia de un operador de cadena sigue el contrato de `@rx`
+
+- **GIVEN** una regla con una condición de la colección `user_agent`, operador `@contains`, patrón `nikto` y pipeline `lowercase`
+- **WHEN** la condición casa
+- **THEN** la evidencia SHALL anotar el valor **transformado** bajo la clave `user_agent`
+
+#### Scenario: Un operador de cadena con pipeline vacía no anota evidencia
+
+- **GIVEN** una regla con una condición de la colección `user_agent`, operador `@contains`, patrón `nikto` y pipeline vacía
+- **WHEN** la condición casa
+- **THEN** NO SHALL anotarse evidencia para esa condición
+
+#### Scenario: Un operador de cadena sobre `is_tor` es incoherente y no casa
+
+- **GIVEN** una condición de la colección `is_tor` con operador `@contains` —combinación que la autoría rechaza y la lectura descarta—
+- **WHEN** se evalúa contra una petición marcada como Tor
+- **THEN** la condición NO SHALL casar
+- **AND** SHALL emitirse el diagnóstico que nombra la colección y el operador
+
+#### Scenario: El modo simple no cambia
+
+- **GIVEN** una regla descrita con los 14 campos y la columna `is_tor`
+- **THEN** sus condiciones SHALL llevar los operadores `@rx` y `@truthy`, como antes de esta sub-entrega
+- **AND** su resultado de matcheo y su evidencia SHALL ser idénticos a los de F2b-3
+
+### Requirement: El matcheo evalúa los operadores de patrones múltiples y de red
+
+El vocabulario del matcheo SHALL incluir, además de los operadores de cadena, `@pm` (patrones múltiples con el algoritmo de Aho-Corasick) y `@ipMatch` (direcciones y rangos CIDR). Cada condición SHALL declarar **exactamente un** operador, y el operador SHALL llevar consigo el patrón con el que compara: el matcheo NO SHALL recibir el patrón por otro camino.
+
+La decisión de los dos operadores SHALL tomarse sobre el valor **ya transformado** por la pipeline de la condición —nunca sobre el patrón, que se usa tal como se compiló— y SHALL tener esta semántica, idéntica a la de Coraza:
+
+- `@pm` SHALL casar cuando el valor **contenga alguno** de los patrones del patrón, que es una **lista de palabras separadas por espacios**. La comparación SHALL ser **insensible a mayúsculas** (ASCII), que es el contrato del operador en Coraza; el patrón NO SHALL transformarse. Un patrón de `@pm` NO SHALL contener espacios: el espacio es el separador.
+- `@ipMatch` SHALL casar cuando el valor, **resuelto como dirección IP**, esté contenido en **alguna** de las redes del patrón, que es una **lista separada por comas** de direcciones y rangos en notación CIDR. Un elemento sin máscara SHALL equivaler a la máscara completa (`/32` para IPv4 y `/128` para IPv6), como en Coraza. Una red IPv4 NO SHALL contener una dirección IPv6, ni al revés.
+
+El autómata de `@pm` SHALL construirse **una sola vez**, al compilar la condición —la validación de la escritura o la carga de la caché—, y NO SHALL reconstruirse por petición.
+
+Una colección **ausente** NO SHALL casar con ninguno de los dos operadores y SHALL emitir el `debug!` que nombra la colección y la regla: el brazo de la colección ausente precede al operador, porque una condición no puede decidir sobre un dato que la petición no trae.
+
+Cuando el valor de `@ipMatch` **no** sea una dirección IP resoluble, la condición NO SHALL casar y SHALL emitirse el `debug!` que nombra la colección y el valor descartado: es la diferencia con el regex al que el operador sustituye, que casaba valores como `192.168.999.999`.
+
+Los dos operadores SHALL anotar **evidencia** con el mismo contrato que `@rx` y que los operadores de cadena: solo cuando la condición case **y** su pipeline no esté vacía, bajo la clave de la colección —o la clave compuesta `colección[clave]`—, con el valor **transformado**.
+
+Los dos operadores SHALL ser válidos para las colecciones de texto. Sobre la colección booleana `is_tor` SHALL ser **incoherentes** y NO SHALL casar, con el diagnóstico que los nombra: la colección booleana solo se compara con `@truthy`.
+
+La **negación** de una condición (`negate`) NO SHALL aplicarse en esta sub-entrega: toda condición decide en sentido afirmativo.
+
+#### Scenario: `@pm` casa cuando el valor contiene alguna de las palabras
+
+- **GIVEN** una regla con una condición de la colección `user_agent`, operador `@pm` y patrón `curl wget nikto`
+- **WHEN** la petición trae el `User-Agent` `Wget/1.21.3`
+- **THEN** la condición SHALL casar
+
+#### Scenario: `@pm` no casa cuando el valor no contiene ninguna de las palabras
+
+- **GIVEN** la misma regla
+- **WHEN** la petición trae el `User-Agent` `Mozilla/5.0`
+- **THEN** la condición NO SHALL casar
+
+#### Scenario: `@pm` es insensible a mayúsculas
+
+- **GIVEN** una regla con una condición de la colección `user_agent`, operador `@pm` y patrón `Nikto`
+- **WHEN** la petición trae el `User-Agent` `NIKTO/2.5`
+- **THEN** la condición SHALL casar, porque el operador no distingue mayúsculas
+
+#### Scenario: `@pm` casa por cualquiera de sus patrones
+
+- **GIVEN** una regla con una condición de la colección `user_agent`, operador `@pm` y patrón `curl wget python-requests`
+- **WHEN** la petición trae el `User-Agent` `python-requests/2.31.0`
+- **THEN** la condición SHALL casar
+
+#### Scenario: `@ipMatch` casa una dirección dentro de un rango
+
+- **GIVEN** una regla con una condición de la colección `ip_address`, operador `@ipMatch` y patrón `10.0.0.0/8`
+- **WHEN** la petición trae la dirección `10.10.50.7`
+- **THEN** la condición SHALL casar
+
+#### Scenario: `@ipMatch` casa una dirección exacta sin máscara
+
+- **GIVEN** una regla con una condición de la colección `ip_address`, operador `@ipMatch` y patrón `192.168.1.100`
+- **WHEN** la petición trae la dirección `192.168.1.100`
+- **THEN** la condición SHALL casar, porque la máscara ausente equivale a `/32`
+- **AND** con la dirección `192.168.1.101` la condición NO SHALL casar
+
+#### Scenario: `@ipMatch` casa si la dirección está en alguna de las redes
+
+- **GIVEN** una regla con una condición de la colección `ip_address`, operador `@ipMatch` y patrón `10.0.0.0/8,172.16.0.0/12`
+- **WHEN** la petición trae la dirección `172.20.1.1`
+- **THEN** la condición SHALL casar
+
+#### Scenario: `@ipMatch` no casa una dirección fuera de todos los rangos
+
+- **GIVEN** la misma regla
+- **WHEN** la petición trae la dirección `203.0.113.7`
+- **THEN** la condición NO SHALL casar
+
+#### Scenario: `@ipMatch` no casa un valor que no es una dirección
+
+- **GIVEN** una regla con una condición de la colección `ip_address`, operador `@ipMatch` y patrón `192.168.0.0/16`
+- **WHEN** la petición trae el valor `192.168.999.999`
+- **THEN** la condición NO SHALL casar, porque el valor no es una dirección IP resoluble
+- **AND** SHALL emitirse el `debug!` que nombra la colección y el valor descartado
+
+#### Scenario: `@ipMatch` no casa entre familias distintas
+
+- **GIVEN** una regla con una condición de la colección `ip_address`, operador `@ipMatch` y patrón `10.0.0.0/8`
+- **WHEN** la petición trae la dirección `2001:db8::1`
+- **THEN** la condición NO SHALL casar
+
+#### Scenario: La colección ausente no casa ni con `@pm` ni con `@ipMatch`
+
+- **GIVEN** una regla con una condición de la colección `referer` y operador `@pm`, y una petición que no trae el `Referer`
+- **THEN** la condición NO SHALL casar
+- **AND** la regla NO SHALL casar
+- **AND** SHALL emitirse el `debug!` que nombra la colección y la regla
+
+#### Scenario: La pipeline se aplica al valor y nunca al patrón
+
+- **GIVEN** una regla con una condición de la colección `user_agent`, operador `@pm`, patrón `Nikto` y pipeline `lowercase`
+- **WHEN** la petición trae el `User-Agent` `NIKTO/2.5`
+- **THEN** la condición SHALL casar
+- **AND** el patrón NO SHALL transformarse
+
+#### Scenario: La evidencia de `@pm` y de `@ipMatch` sigue el contrato de `@rx`
+
+- **GIVEN** una regla con una condición de la colección `user_agent`, operador `@pm`, patrón `nikto` y pipeline `lowercase`
+- **WHEN** la condición casa
+- **THEN** la evidencia SHALL anotar el valor **transformado** bajo la clave `user_agent`
+
+#### Scenario: Un operador de patrones múltiples o de red con pipeline vacía no anota evidencia
+
+- **GIVEN** una regla con una condición de la colección `user_agent`, operador `@pm`, patrón `nikto` y pipeline vacía
+- **WHEN** la condición casa
+- **THEN** NO SHALL anotarse evidencia para esa condición
+
+#### Scenario: `@pm` o `@ipMatch` sobre `is_tor` es incoherente y no casa
+
+- **GIVEN** una condición de la colección `is_tor` con operador `@ipMatch` —combinación que la autoría rechaza y la lectura descarta—
+- **WHEN** se evalúa contra una petición marcada como Tor
+- **THEN** la condición NO SHALL casar
+- **AND** SHALL emitirse el diagnóstico que nombra la colección y el operador
+
+#### Scenario: El modo simple no produce ninguno de los dos operadores
+
+- **GIVEN** una regla descrita con los 14 campos y la columna `is_tor`
+- **THEN** sus condiciones SHALL llevar los operadores `@rx` y `@truthy`, como antes de esta sub-entrega
+- **AND** NO SHALL generarse ninguna condición con `@pm` ni con `@ipMatch`
+- **AND** su resultado de matcheo y su evidencia SHALL ser idénticos a los de F2c-1
+
+### Requirement: El matcheo evalúa los comparadores numéricos
+
+El matcheo SHALL evaluar los cinco comparadores numéricos —`@gt` (mayor), `@ge` (mayor o igual), `@lt` (menor), `@le` (menor o igual) y `@eq` (igualdad numérica)— con la semántica de Coraza ajustada al fail-safe de shuul:
+
+- La comparación SHALL hacerse sobre **enteros**, no sobre cadenas ni sobre flotantes: el patrón, ya resuelto en la escritura, es un entero decimal, y el valor transformado SHALL parsearse con esta regla estricta —espacios recortados, signo opcional y **únicamente** dígitos después—;
+- `@gt` SHALL casar cuando el valor parseado sea estrictamente mayor que el patrón; `@ge` cuando sea mayor o igual; `@lt` cuando sea menor; `@le` cuando sea menor o igual; y `@eq` cuando sean iguales;
+- Un valor que NO parseare como entero estricto NO SHALL casar con ningún comparador y SHALL dejar un `debug!` que nombre la colección y la regla. La coerción silenciosa de Coraza (atoi, que convierte la basura en cero y se detiene en el primer carácter no dígito) queda fuera **deliberadamente**: haría que `@lt 5` casara con cualquier texto no numérico;
+- `@eq` SHALL convivir con `@streq`: la primera compara como número —`010` y `10` casan— y la segunda como cadena —`010` y `10` NO casan;
+- La decisión SHALL tomarse sobre el valor **ya transformado** por la pipeline de la condición, y la evidencia SHALL seguir el contrato común: solo cuando la condición casa **y** su pipeline no está vacía;
+- La colección ausente SHALL seguir regida por el brazo anterior al operador: una condición sobre una colección ausente es neutral y NO impide el match, con o sin comparador;
+- Un comparador sobre `is_tor` es incoherente: la escritura lo rechaza y la lectura descarta la fila; si una fila incoherente llegara a evaluarse, NO SHALL casar.
+
+#### Scenario: `@gt` casa con un valor entero mayor que el patrón
+
+- **GIVEN** una condición de operador `@gt` y patrón `100`
+- **WHEN** el valor transformado de la colección es `101`
+- **THEN** la condición SHALL casar
+- **AND** con `100` NO SHALL casar, y con `99` tampoco
+
+#### Scenario: Los límites de `@ge` y `@le` incluyen la igualdad
+
+- **GIVEN** una condición de operador `@ge` y otra de operador `@le`, ambas con patrón `10`
+- **WHEN** el valor transformado es `10`
+- **THEN** ambas condiciones SHALL casar
+- **AND** con `9` solo `@le` SHALL casar, y con `11` solo `@ge`
+
+#### Scenario: `@eq` compara como número y `@streq` como cadena
+
+- **GIVEN** una condición de operador `@eq` y otra de operador `@streq`, ambas con patrón `10`
+- **WHEN** el valor transformado es `010`
+- **THEN** la condición `@eq` SHALL casar
+- **AND** la condición `@streq` NO SHALL casar
+
+#### Scenario: Un valor no numérico no casa con ningún comparador
+
+- **GIVEN** una condición de cualquier comparador —`@gt`, `@ge`, `@lt`, `@le` o `@eq`—
+- **WHEN** el valor transformado no es un entero estricto, como `abc`, `10.5` o `12abc`
+- **THEN** la condición NO SHALL casar
+- **AND** SHALL dejarse un `debug!` que nombre la colección y la regla
+
+#### Scenario: La comparación es entera, no lexicográfica
+
+- **GIVEN** una condición de operador `@gt` con patrón `9`
+- **WHEN** el valor transformado es `10`
+- **THEN** la condición SHALL casar, porque 10 es mayor que 9
+- **AND** una comparación lexicográfica —que ordenaría `10` antes que `9`— NO SHALL aplicarse
+
+#### Scenario: Un comparador sobre `is_tor` es incoherente y no casa
+
+- **GIVEN** una fila incoherente con un operador de comparador sobre la colección `is_tor`
+- **WHEN** el matcheo la evalúa
+- **THEN** NO SHALL casar
+
+#### Scenario: Un comparador sigue el contrato de evidencia
+
+- **GIVEN** una condición de operador `@lt` con patrón `100`, una pipeline no vacía y un valor que casa
+- **WHEN** el matcheo decide
+- **THEN** la evidencia SHALL anotar el valor **transformado** bajo la clave de la colección
+- **AND** con pipeline vacía NO SHALL anotar evidencia
+
+### Requirement: El matcheo evalúa los validadores de formato
+
+El matcheo SHALL evaluar los tres validadores de formato como **detectores de violación**, con la semántica de Coraza: casan cuando el valor trae el defecto que el validador detecta, y NO casan cuando el valor está limpio:
+
+- `@validateByteRange` SHALL casar si **algún byte** del valor está **fuera** de la lista de bytes y rangos permitidos del patrón —lista canónica: tokens `n` o `min-max` con `0 ≤ min ≤ max ≤ 255`, unidos por coma sin espacios—;
+- `@validateUrlEncoding` SHALL casar si el valor contiene una secuencia de escape de URL **mal formada** —un `%` no seguido de exactamente dos dígitos hexadecimales—; un valor sin `%` o con escapes completos SHALL NO casar;
+- `@validateUtf8Encoding` SHALL casar si los **bytes** del valor no forman UTF-8 válido —secuencias mal formadas incluidas—; un valor UTF-8 válido, con multibyte incluido, SHALL NO casar;
+- Los dos validadores de codificación SHALL recibir el patrón **vacío**; `@validateByteRange` SHALL recibir la lista no vacía;
+- La decisión SHALL tomarse sobre el valor **ya transformado** por la pipeline de la condición, y la evidencia SHALL seguir el contrato común;
+- La colección ausente SHALL seguir regida por el brazo anterior al operador: neutral, NO impide el match;
+- Un validador sobre `is_tor` es incoherente: la escritura lo rechaza y la lectura descarta la fila; si una fila incoherente llegara a evaluarse, NO SHALL casar.
+
+#### Scenario: `@validateByteRange` casa con un byte fuera de los rangos
+
+- **GIVEN** una condición de operador `@validateByteRange` y patrón `32-126`
+- **WHEN** el valor transformado contiene un byte de control fuera de `32-126`
+- **THEN** la condición SHALL casar, porque detecta el byte inválido
+- **AND** un valor formado solo por bytes dentro de `32-126` NO SHALL casar
+
+#### Scenario: `@validateUrlEncoding` casa con un escape mal formado
+
+- **GIVEN** una condición de operador `@validateUrlEncoding` y patrón vacío
+- **WHEN** el valor transformado contiene un escape incompleto o con caracteres no hexadecimales
+- **THEN** la condición SHALL casar
+- **AND** con escapes completos como `%20` o `%C3%A9`, o sin `%` alguno, NO SHALL casar
+
+#### Scenario: `@validateUtf8Encoding` casa con UTF-8 inválido
+
+- **GIVEN** una condición de operador `@validateUtf8Encoding` y patrón vacío
+- **WHEN** los bytes del valor transformado no forman UTF-8 válido
+- **THEN** la condición SHALL casar
+- **AND** un valor UTF-8 válido, con multibyte incluido, NO SHALL casar
+
+#### Scenario: Un validador sobre la colección ausente es neutral
+
+- **GIVEN** una condición de cualquiera de los tres validadores sobre una colección ausente
+- **WHEN** el matcheo evalúa la regla
+- **THEN** la condición SHALL ser neutral y NO SHALL impedir el match
+
+#### Scenario: Un validador sigue el contrato de evidencia
+
+- **GIVEN** una condición de operador `@validateByteRange` con pipeline no vacía y un valor que casa
+- **WHEN** el matcheo decide
+- **THEN** la evidencia SHALL anotar el valor **transformado** bajo la clave de la colección
+- **AND** con pipeline vacía NO SHALL anotar evidencia
