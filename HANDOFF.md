@@ -1,25 +1,32 @@
-# HANDOFF — shuul
+# Handoff — shuul — 2026-12-18 12:10
 
-**Fecha:** 2026-12-18 · **Rama:** `feature/waf-comparison-and-validation-operators` (desde `develop`)
+## Objetivo
+Cerrar F2c del WAF implementando el operador `@ipMatchF` (matchea por nombre contra listas de IPs/CIDR reutilizables gestionadas por la app). Tramitar la entrega por el ciclo SDD+TDD.
 
-## Estado: F2c-3 COMPLETA — pendiente solo de PR/merge
+## Estado
+- Hecho: issue **#156** abierto (punto de entrada).
+- Hecho: `plans/PLAN-002.md` escrito (plan F2c-t).
+- Hecho: change OpenSpec **`waf-ipmatchf-ip-lists`** creado en `openspec/changes/waf-ipmatchf-ip-lists/` (proposal, design, tasks, `.openspec.yaml` + deltas `specs/ip-lists` nueva, `specs/rule-matching` ×2 MODIFIED, `specs/rules` ×3 MODIFIED). `openspec validate --strict` limpio; `just check-spec` ✅.
+- En curso: nada. Bloqueado a la espera de **aprobación del usuario** del change (Fase 1 RED no iniciada).
+- Rama actual: `develop` (base: development). La rama `feature/waf-ipmatchf-ip-lists` **aún no se ha creado**.
+- Working tree: `HANDOFF.md` modificado (este relevo); sin trackear `openspec/changes/waf-ipmatchf-ip-lists/` y `plans/PLAN-002.md`. **Cero código tocado.**
 
-- Change `waf-comparison-and-validation-operators` **implementado y archivado** (`openspec/changes/archive/2026-12-18-waf-comparison-and-validation-operators/`); deltas consolidados en `openspec/specs/rule-matching/spec.md` y `openspec/specs/rules/spec.md`. `openspec validate --strict` limpio.
-- 8 operadores nuevos: comparadores `@gt`/`@ge`/`@lt`/`@le`/`@eq` (enteros **estrictos** i64, divergencia deliberada con el `atoi` de Coraza) y validadores `@validateByteRange`/`@validateUrlEncoding`/`@validateUtf8Encoding` (detectores de violación). `Operator` pasa de **diez a dieciocho** variantes; catálogo editable del diálogo de **nueve a diecisiete**.
-- **Gates verdes:** backend **798** verdes / **0** rojos (11 suites), `cargo clippy --lib --bins -- -D warnings` = 0, `cargo fmt --check` limpio, `--all-targets` sin avisos nuevos (8 preexistentes en `rule.rs`); frontend **169** verdes (13 ficheros), `pnpm tsc -b` y `pnpm eslint .` = 0.
-- Commits: `87ada9c` (RED), `953c727` (frontend GREEN), `c31eec5`+`f7927b4` (backend GREEN), `d09f382` (refactor 3.1-3.3), `332ac25` (docs fase 4), `c008fd2` (archive fase 5).
-- Auditorías: `@rust-reviewer` y `@react-reviewer` → **sin bloqueantes**; hallazgos aplicados (dedup comparadores, comentarios canónicos, tests aislados).
-- Issue **#154**. Plan: `plans/PLAN-001-ARCHIVED.md`.
+## Pendiente
+Obtener la aprobación del usuario del change `waf-ipmatchf-ip-lists`; al aprobar, crear la rama y arrancar la Fase 1 RED (tests de contrato de `@ipMatchF` y del CRUD de listas).
 
-## Siguiente tarea (única): cerrar la entrega
+## Punto de partida
+- `git checkout develop && git pull origin develop`
+- `git checkout -b feature/waf-ipmatchf-ip-lists`
+- Marcar 0.1 y 0.2 en `openspec/changes/waf-ipmatchf-ip-lists/tasks.md`; leer proposal/design/tasks y los deltas.
+- Tests (primero, RED): backend `cargo test`, frontend `pnpm vitest run`; gates `cargo clippy -- -D warnings`, `cargo fmt --check`, `pnpm tsc -b`, `pnpm eslint .`, `openspec validate waf-ipmatchf-ip-lists --strict`.
 
-1. `git push -u origin feature/waf-comparison-and-validation-operators`.
-2. PR a `develop` (gitflow + gitmoji). CI verde.
-3. Merge, borrar rama, cerrar issue #154.
+## Metodología / reglas
+SDD+TDD (red-green-refactor); `just check-spec` antes de tocar código. Rama `feature/*` desde `development`; PR a `development` (gitflow + gitmoji). Frontend con `pnpm`. Prohibido que un subagente toque `openspec/specs/` con change activo. Tras cada GREEN, `cargo clippy -- -D warnings`.
 
-## Notas de proceso (vigentes)
-
-- OpenSpec 1.13.2: `archive` rechaza renombrados de escenario en MODIFIED. Este change NO renombraba escenarios → archive directo (con `--yes` por tareas 5.x abiertas, luego marcadas).
-- Subagentes `general`/dev poco fiables para markdown complejo y refactors largos (agotan pasos, pisan ficheros). Estrategia fiable: re-medir gates tras cada delegación y cerrar los flecos uno mismo con scripts python (`assert count==1`).
-- Prohibido que un subagente toque `openspec/specs/` con change activo.
-- Frontend con `pnpm` (no npm). Puerta SDD: `just check-spec` antes de tocar código.
+## Riesgos y notas
+- **Aprobación pendiente del usuario** — único bloqueo. Sin ella no se escribe código ni se crea la rama.
+- Decisiones del usuario ya cerradas: D1 lista gestionada por la app; D2 borrado referenciado → **409**; D3 renombrado → **cascada**.
+- Decisiones del arquitecto D4–D6 (revisar al aprobar): D4 resolución por **instantánea en la carga** (patrón `Pm`, sin cambiar `evaluate`); D5 referencia por **nombre** (= columna `pattern`); D6 lista ausente → condición **conservada con conjunto vacío → no casa + `debug!`** (no descartar la fila).
+- `compile` es **pura** y `evaluate` **autocontenido** → la resolución va en carga/lectura, no en el matcheo.
+- Incidente: el subagente redactor **no escribió** los 2 deltas MODIFIED que reportó; se generaron con extracción por rangos + asserts (escenarios 31+4 y 65+4, verificados). Subagentes poco fiables para markdown complejo.
+- `@ipMatchF` **con migración** (a diferencia de F2c-1/2/3).

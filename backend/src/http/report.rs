@@ -315,7 +315,7 @@ pub async fn run_jail_pipeline(
 mod tests {
     use crate::models::log_collector::{LOG_COLLECTOR, TEST_LOCK};
     use crate::models::{
-        AppState, BanManager, CacheRule, GeoIpService, ReportPayload, Rule, Settings,
+        AppState, BanManager, CacheRule, GeoIpService, IpListStore, ReportPayload, Rule, Settings,
         StatsCollector,
     };
     use axum::Json;
@@ -434,6 +434,7 @@ mod tests {
             rate_limiter: Mutex::new(HashMap::new()),
             settings: Mutex::new(settings),
             pending_bans: Mutex::new(Vec::new()),
+            ip_list_store: IpListStore::empty(),
             oidc_metadata: tokio::sync::RwLock::new(None),
             jwt_validator: tokio::sync::RwLock::new(None),
             oidc_states: tokio::sync::Mutex::new(HashMap::new()),
@@ -509,6 +510,7 @@ mod tests {
             rate_limiter: Mutex::new(HashMap::new()),
             settings: Mutex::new(settings),
             pending_bans: Mutex::new(Vec::new()),
+            ip_list_store: IpListStore::empty(),
             oidc_metadata: tokio::sync::RwLock::new(None),
             jwt_validator: tokio::sync::RwLock::new(None),
             oidc_states: tokio::sync::Mutex::new(HashMap::new()),

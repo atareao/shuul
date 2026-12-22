@@ -7,6 +7,7 @@ use crate::constants::DEFAULT_LIMIT;
 use crate::constants::DEFAULT_PAGE;
 use crate::models::condition::Condition;
 use crate::models::error::AppError;
+use crate::models::ip_list::IpListStore;
 use crate::models::{
     ApiResponse, AppState, ConditionInput, Data, NewRule, PagedResponse, Pagination,
     ReadRuleParams, Rule, UpdateRule, WAF_PIPELINE, compile_conditions, normalized_transformations,
@@ -49,9 +50,10 @@ struct RuleResponse {
 async fn responses_for_rules(
     pool: &SqlitePool,
     rules: Vec<Rule>,
+    store: &IpListStore,
 ) -> Result<Vec<RuleResponse>, AppError> {
     let ids: Vec<i32> = rules.iter().map(|rule| rule.id).collect();
-    let mut conditions_by_rule = Rule::read_conditions_batch(pool, &ids).await?;
+    let mut conditions_by_rule = Rule::read_conditions_batch(pool, &ids, store).await?;
     Ok(rules
         .into_iter()
         .map(|rule| {
@@ -90,13 +92,13 @@ pub async fn create_handler(
     Json(rule): Json<NewRule>,
 ) -> Result<impl IntoResponse, AppError> {
     debug!("Rule: {:?}", rule);
-    let rule = Rule::create(&app_state.pool, rule).await?;
+    let rule = Rule::create(&app_state.pool, rule, &app_state.ip_list_store).await?;
     debug!("Rule created: {:?}", &rule);
     app_state.reload_rules().await?;
     debug!("Rules cache reloaded after create");
     // La respuesta incluye el conjunto de condiciones recién persistido: se
     // recarga con el helper por lote, igual que la lectura y la exportación.
-    let response = responses_for_rules(&app_state.pool, vec![rule])
+    let response = responses_for_rules(&app_state.pool, vec![rule], &app_state.ip_list_store)
         .await?
         .pop()
         .ok_or_else(|| AppError::Other("regla creada sin representación".to_string()))?;
@@ -128,7 +130,7 @@ pub async fn read_handler(
     if let Some(id) = params.id {
         let rule = Rule::read(&app_state.pool, id).await?;
         debug!("Rule: {:?}", rule);
-        let response = responses_for_rules(&app_state.pool, vec![rule])
+        let response = responses_for_rules(&app_state.pool, vec![rule], &app_state.ip_list_store)
             .await?
             .pop()
             .ok_or_else(|| AppError::Other("regla leída sin representación".to_string()))?;
@@ -161,7 +163,8 @@ pub async fn read_handler(
             },
         };
         // Una sola carga por lote para todas las reglas de la página.
-        let responses = responses_for_rules(&app_state.pool, records).await?;
+        let responses =
+            responses_for_rules(&app_state.pool, records, &app_state.ip_list_store).await?;
         Ok(PagedResponse::new(
             StatusCode::OK,
             "Records",
@@ -240,11 +243,11 @@ pub async fn update_handler(
     Json(rule): Json<UpdateRule>,
 ) -> Result<impl IntoResponse, AppError> {
     debug!("Rule: {:?}", rule);
-    let rule = Rule::update(&app_state.pool, rule).await?;
+    let rule = Rule::update(&app_state.pool, rule, &app_state.ip_list_store).await?;
     app_state.reload_rules().await?;
     debug!("Rules cache reloaded after update");
     // La respuesta incluye el conjunto de condiciones recién reemplazado.
-    let response = responses_for_rules(&app_state.pool, vec![rule])
+    let response = responses_for_rules(&app_state.pool, vec![rule], &app_state.ip_list_store)
         .await?
         .pop()
         .ok_or_else(|| AppError::Other("regla actualizada sin representación".to_string()))?;
@@ -300,7 +303,7 @@ pub async fn export_handler(
     let rules = Rule::read_all(&app_state.pool).await?;
     debug!("Exporting {} rules", rules.len());
     // Una sola carga por lote de las condiciones de todas las reglas exportadas.
-    let responses = responses_for_rules(&app_state.pool, rules).await?;
+    let responses = responses_for_rules(&app_state.pool, rules, &app_state.ip_list_store).await?;
     Ok(ApiResponse::new(
         StatusCode::OK,
         "Rules exported",
@@ -375,13 +378,16 @@ struct ValidatedImportRule {
 /// Devuelve [`AppError::InvalidInput`] si el pipeline no se admite, si la
 /// especificación de transformaciones no se resuelve o si alguna condición no
 /// compila.
-fn validate_import_rule(rule: &NewRule) -> Result<ValidatedImportRule, AppError> {
+fn validate_import_rule(
+    rule: &NewRule,
+    store: &IpListStore,
+) -> Result<ValidatedImportRule, AppError> {
     let pipeline = rule.pipeline.as_deref().unwrap_or(WAF_PIPELINE);
     validate_pipeline(pipeline)?;
     let transformations =
         normalized_transformations(rule.transformations.as_deref().unwrap_or_default())?;
     let weight = normalized_weight(pipeline, rule.weight.unwrap_or(100));
-    let compiled = compile_conditions(rule.conditions.as_deref())?;
+    let compiled = compile_conditions(rule.conditions.as_deref(), store)?;
     Ok(ValidatedImportRule {
         pipeline: pipeline.to_string(),
         transformations,
@@ -446,7 +452,7 @@ pub async fn import_handler(
             transformations,
             weight,
             compiled,
-        } = match validate_import_rule(rule) {
+        } = match validate_import_rule(rule, &app_state.ip_list_store) {
             Ok(validated) => validated,
             Err(error) => {
                 reject_import(&mut rejected, &rule.name, &error);

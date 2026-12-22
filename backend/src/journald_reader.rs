@@ -3266,6 +3266,7 @@ mod tests_task7 {
                 log_all_requests: "all".to_string(),
             }),
             pending_bans: Mutex::new(Vec::new()),
+            ip_list_store: crate::models::ip_list::IpListStore::empty(),
             oidc_metadata: tokio::sync::RwLock::new(None),
             jwt_validator: tokio::sync::RwLock::new(None),
             oidc_states: tokio::sync::Mutex::new(HashMap::new()),

@@ -28,14 +28,14 @@ use axum::{
 };
 use dotenv::dotenv;
 use http::{
-    auth_router, ban_router, health_router, log_router, rate_limit_profile_router, report_router,
-    require_auth, rule_router, settings_router, shuul_router, stats_router, template_router,
-    util_router,
+    auth_router, ban_router, health_router, ip_list_router, log_router, rate_limit_profile_router,
+    report_router, require_auth, rule_router, settings_router, shuul_router, stats_router,
+    template_router, util_router,
 };
 use maxminddb::Reader;
 use models::CacheRule;
 use models::{
-    AppState, BanManager, Error, GeoIpService, JwtValidator, OidcMetadata, PendingBan,
+    AppState, BanManager, Error, GeoIpService, IpListStore, JwtValidator, OidcMetadata, PendingBan,
     RateLimitProfile, RateLimiter, Settings, StatsCollector, TorService,
 };
 use sqlx::{
@@ -166,7 +166,17 @@ async fn main() -> Result<(), Error> {
         //.allow_credentials(true)
         .allow_headers([AUTHORIZATION, ACCEPT, CONTENT_TYPE]);
 
-    let rules = Mutex::new(CacheRule::read_all_active(&pool).await.unwrap_or_default());
+    // La instantánea de listas de IPs se carga **antes** que las reglas: las
+    // condiciones `@ipMatchF` de la caché se resuelven contra ella.
+    let ip_list_store = IpListStore::load(&pool).await.unwrap_or_else(|e| {
+        warn!("Failed to load IP lists (starting empty): {e}");
+        IpListStore::empty()
+    });
+    let rules = Mutex::new(
+        CacheRule::read_all_active(&pool, &ip_list_store)
+            .await
+            .unwrap_or_default(),
+    );
     let ban_manager = Mutex::new(BanManager::load_from_db(&pool).await.map_or_else(
         |e| {
             warn!("Failed to load bans from DB (starting fresh): {e}");
@@ -265,6 +275,7 @@ async fn main() -> Result<(), Error> {
         rate_limiter,
         settings,
         pending_bans,
+        ip_list_store,
         oidc_metadata: tokio::sync::RwLock::new(None),
         jwt_validator: tokio::sync::RwLock::new(None),
         oidc_states: tokio::sync::Mutex::new(HashMap::new()),
@@ -435,6 +446,7 @@ async fn main() -> Result<(), Error> {
         .nest("/logs", log_router())
         .nest("/settings", settings_router())
         .nest("/rate-limit-profiles", rate_limit_profile_router())
+        .nest("/ip-lists", ip_list_router())
         .route_layer(axum_middleware::from_fn_with_state(
             app_state.clone(),
             require_auth,

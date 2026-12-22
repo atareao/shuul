@@ -36,6 +36,9 @@ pub enum AppError {
     #[error("Entrada inválida: {0}")]
     InvalidInput(String),
 
+    #[error("Conflicto: {0}")]
+    Conflict(String),
+
     #[error("Variable de entorno faltante: {0}")]
     EnvVar(#[from] VarError),
 
@@ -51,6 +54,7 @@ impl IntoResponse for AppError {
         let (status, message) = match &self {
             Self::Jwt(_) => (StatusCode::UNAUTHORIZED, self.to_string()),
             Self::InvalidInput(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
+            Self::Conflict(msg) => (StatusCode::CONFLICT, msg.clone()),
             Self::Database(_)
             | Self::Io(_)
             | Self::SerdeJson(_)

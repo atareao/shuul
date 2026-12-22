@@ -9,7 +9,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use backend::http::report_router;
 use backend::models::{
-    AppState, BanManager, CacheRule, GeoIpService, PendingBan, RateLimiter, Settings,
+    AppState, BanManager, CacheRule, GeoIpService, IpListStore, PendingBan, RateLimiter, Settings,
     StatsCollector, TorService,
 };
 use sqlx::SqlitePool;
@@ -175,7 +175,9 @@ async fn build_app_state(pool: SqlitePool, pre_banned_rule: Option<i32>) -> (Arc
     insert_jail_rule(&pool, 3, "rule_b", 20, profile_id).await;
 
     // Load rules into the in-memory cache exactly as main.rs does.
-    let rules = CacheRule::read_all_active(&pool).await.unwrap();
+    let rules = CacheRule::read_all_active(&pool, &IpListStore::empty())
+        .await
+        .unwrap();
 
     // Seed a pre-existing pending ban if requested.
     let mut ban_manager = BanManager::new(3600, false, vec![1], 86400, 30);
@@ -206,6 +208,7 @@ async fn build_app_state(pool: SqlitePool, pre_banned_rule: Option<i32>) -> (Arc
         pending_bans: Mutex::new(pending_bans),
         tor_service: TorService::new(),
         settings: Mutex::new(Settings::default()),
+        ip_list_store: IpListStore::empty(),
         oidc_metadata: tokio::sync::RwLock::new(None),
         jwt_validator: tokio::sync::RwLock::new(None),
         oidc_states: tokio::sync::Mutex::new(HashMap::new()),

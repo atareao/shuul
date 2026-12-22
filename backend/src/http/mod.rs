@@ -16,6 +16,7 @@
 mod auth;
 mod ban;
 mod health;
+mod ip_list;
 pub mod log;
 mod middleware;
 mod rate_limit_profile;
@@ -30,6 +31,7 @@ mod util;
 pub use auth::auth_router;
 pub use ban::ban_router;
 pub use health::health_router;
+pub use ip_list::ip_list_router;
 pub use log::log_router;
 pub use middleware::require_auth;
 pub use rate_limit_profile::rate_limit_profile_router;

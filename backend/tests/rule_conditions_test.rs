@@ -21,8 +21,8 @@ use backend::http::rule_router;
 use backend::models::condition::{Collection, Condition, Operator, project};
 use backend::models::transformation::TransformationPipeline;
 use backend::models::{
-    AppState, BanManager, CacheRule, ConditionInput, GeoIpService, NewRequest, NewRule,
-    RateLimiter, Rule, Settings, StatsCollector, TorService, UpdateRule,
+    AppState, BanManager, CacheRule, ConditionInput, GeoIpService, IpListStore, NewRequest,
+    NewRule, RateLimiter, Rule, Settings, StatsCollector, TorService, UpdateRule,
 };
 use backend::templates::{RuleTemplate, all_rule_templates};
 use serde_json::{Value, json};
@@ -140,6 +140,7 @@ fn build_app_state(pool: SqlitePool) -> Arc<AppState> {
         ban_manager: Mutex::new(BanManager::new(3600, false, vec![1], 86400, 30)),
         rate_limiter: Mutex::new(HashMap::<i32, RateLimiter>::new()),
         pending_bans: Mutex::new(Vec::new()),
+        ip_list_store: IpListStore::empty(),
         settings: Mutex::new(Settings::default()),
         oidc_metadata: tokio::sync::RwLock::new(None),
         jwt_validator: tokio::sync::RwLock::new(None),
@@ -399,7 +400,7 @@ async fn test_creating_a_rule_persists_one_condition_per_restricted_field() {
     let mut rule = blank_new_rule("rc-two-fields");
     rule.path = Some("^/admin$".to_string());
     rule.user_agent = Some("curl".to_string());
-    let created = Rule::create(&pool, rule)
+    let created = Rule::create(&pool, rule, &IpListStore::empty())
         .await
         .expect("crear la regla con dos campos restringidos");
 
@@ -454,7 +455,7 @@ async fn test_blank_field_does_not_persist_a_condition() {
     let mut rule = blank_new_rule("rc-blank-field");
     rule.path = Some("^/admin$".to_string());
     rule.query = Some(String::new());
-    let created = Rule::create(&pool, rule)
+    let created = Rule::create(&pool, rule, &IpListStore::empty())
         .await
         .expect("crear la regla con `path` y `query` en blanco");
 
@@ -488,7 +489,7 @@ async fn test_editing_a_rule_replaces_its_conditions() {
 
     let mut rule = blank_new_rule("rc-replaced");
     rule.path = Some("^/admin$".to_string());
-    let created = Rule::create(&pool, rule)
+    let created = Rule::create(&pool, rule, &IpListStore::empty())
         .await
         .expect("crear la regla con `path`");
 
@@ -501,7 +502,7 @@ async fn test_editing_a_rule_replaces_its_conditions() {
 
     let mut update = blank_update_rule(created.id, "rc-replaced");
     update.query = Some("union".to_string());
-    Rule::update(&pool, update)
+    Rule::update(&pool, update, &IpListStore::empty())
         .await
         .expect("editar la regla para restringir `query`");
 
@@ -540,7 +541,9 @@ async fn test_deleting_a_rule_cascades_its_conditions() {
     let mut rule = blank_new_rule("rc-cascade");
     rule.path = Some("^/admin$".to_string());
     rule.user_agent = Some("curl".to_string());
-    let created = Rule::create(&pool, rule).await.expect("crear la regla");
+    let created = Rule::create(&pool, rule, &IpListStore::empty())
+        .await
+        .expect("crear la regla");
 
     assert_eq!(
         stored_conditions_count(&pool, created.id).await,
@@ -661,11 +664,15 @@ async fn test_export_import_round_trip_keeps_conditions() {
     let mut first = blank_new_rule("rc-roundtrip-1");
     first.path = Some("^/admin$".to_string());
     first.user_agent = Some("curl".to_string());
-    let created_first = Rule::create(&pool, first).await.expect("crear la regla 1");
+    let created_first = Rule::create(&pool, first, &IpListStore::empty())
+        .await
+        .expect("crear la regla 1");
 
     let mut second = blank_new_rule("rc-roundtrip-2");
     second.query = Some("union".to_string());
-    let created_second = Rule::create(&pool, second).await.expect("crear la regla 2");
+    let created_second = Rule::create(&pool, second, &IpListStore::empty())
+        .await
+        .expect("crear la regla 2");
 
     let before_first = stored_conditions(&pool, created_first.id).await;
     let before_second = stored_conditions(&pool, created_second.id).await;
@@ -815,9 +822,13 @@ async fn test_projection_from_table_is_equivalent_over_the_catalog() {
     );
 
     for template in &templates {
-        let created = Rule::create(&pool, new_rule_from_template(template))
-            .await
-            .unwrap_or_else(|error| panic!("«{}»: crear la regla: {error}", template.name));
+        let created = Rule::create(
+            &pool,
+            new_rule_from_template(template),
+            &IpListStore::empty(),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("«{}»: crear la regla: {error}", template.name));
 
         // Esperado: la proyección desde los 14 campos y la columna `is_tor` de la
         // regla persistida.
@@ -842,7 +853,7 @@ async fn test_projection_from_table_is_equivalent_over_the_catalog() {
         );
 
         // La caché: `read_all_active` construye el conjunto leyendo la tabla.
-        let cache = CacheRule::read_all_active(&pool)
+        let cache = CacheRule::read_all_active(&pool, &IpListStore::empty())
             .await
             .expect("leer las reglas activas");
         let cached = cache
@@ -921,11 +932,11 @@ async fn test_condition_with_key_survives_write_read() {
         pattern: "^abc$".to_string(),
     }]);
 
-    let created = Rule::create(&pool, rule)
+    let created = Rule::create(&pool, rule, &IpListStore::empty())
         .await
         .expect("crear la regla con condición con clave");
 
-    let cache = CacheRule::read_all_active(&pool)
+    let cache = CacheRule::read_all_active(&pool, &IpListStore::empty())
         .await
         .expect("leer las reglas activas");
     let cached = cache
@@ -965,11 +976,11 @@ async fn test_condition_without_key_stays_null() {
         pattern: "^/admin$".to_string(),
     }]);
 
-    let created = Rule::create(&pool, rule)
+    let created = Rule::create(&pool, rule, &IpListStore::empty())
         .await
         .expect("crear la regla con condición sin clave");
 
-    let cache = CacheRule::read_all_active(&pool)
+    let cache = CacheRule::read_all_active(&pool, &IpListStore::empty())
         .await
         .expect("leer las reglas activas");
     let cached = cache
@@ -999,11 +1010,11 @@ async fn test_simple_mode_conditions_are_projected() {
     rule.path = Some("^/admin$".to_string());
     // `conditions` sigue en `None`: modo simple.
 
-    let created = Rule::create(&pool, rule)
+    let created = Rule::create(&pool, rule, &IpListStore::empty())
         .await
         .expect("crear la regla en modo simple");
 
-    let cache = CacheRule::read_all_active(&pool)
+    let cache = CacheRule::read_all_active(&pool, &IpListStore::empty())
         .await
         .expect("leer las reglas activas");
     let cached = cache
@@ -1370,7 +1381,7 @@ async fn test_invalid_condition_missing_key_is_discarded() {
         pattern: "^/admin$".to_string(),
     }]);
 
-    let created = Rule::create(&pool, rule)
+    let created = Rule::create(&pool, rule, &IpListStore::empty())
         .await
         .expect("crear la regla con condición válida");
 
@@ -1400,7 +1411,7 @@ async fn test_invalid_condition_missing_key_is_discarded() {
     );
 
     // Al leer, la condición inválida debe descartarse.
-    let cache = CacheRule::read_all_active(&pool)
+    let cache = CacheRule::read_all_active(&pool, &IpListStore::empty())
         .await
         .expect("leer las reglas activas");
     let cached = cache
@@ -1433,7 +1444,7 @@ async fn test_advanced_rule_reject_invalid_condition_on_update() {
         pattern: "^/admin$".to_string(),
     }]);
 
-    let created = Rule::create(&pool, rule)
+    let created = Rule::create(&pool, rule, &IpListStore::empty())
         .await
         .expect("crear la regla válida");
 
@@ -1602,7 +1613,7 @@ async fn test_is_tor_column_persists_a_truthy_condition_at_the_end() {
     let mut rule = blank_new_rule("it-column");
     rule.path = Some("^/admin$".to_string());
     rule.is_tor = Some(true);
-    let created = Rule::create(&pool, rule)
+    let created = Rule::create(&pool, rule, &IpListStore::empty())
         .await
         .expect("crear la regla con `is_tor`");
 
@@ -1696,7 +1707,7 @@ async fn test_reading_reconstructs_the_operator_from_the_column() {
     insert_raw_condition(&pool, rule_id, 0, "path", "", "@rx", "^/admin$").await;
     insert_raw_condition(&pool, rule_id, 1, "is_tor", "", "@truthy", "").await;
 
-    let cache = CacheRule::read_all_active(&pool)
+    let cache = CacheRule::read_all_active(&pool, &IpListStore::empty())
         .await
         .expect("leer las reglas activas");
     let cached = cache
@@ -1739,7 +1750,7 @@ async fn test_incoherent_condition_rows_are_discarded() {
     // Fila de control válida.
     insert_raw_condition(&pool, rule_id, 3, "query", "", "@rx", "union").await;
 
-    let cache = CacheRule::read_all_active(&pool)
+    let cache = CacheRule::read_all_active(&pool, &IpListStore::empty())
         .await
         .expect("leer las reglas activas");
     let cached = cache
@@ -1764,7 +1775,7 @@ async fn test_projection_from_table_matches_columns_for_is_tor_rule() {
     let mut rule = blank_new_rule("it-equivalence");
     rule.path = Some("^/admin$".to_string());
     rule.is_tor = Some(true);
-    let created = Rule::create(&pool, rule)
+    let created = Rule::create(&pool, rule, &IpListStore::empty())
         .await
         .expect("crear la regla con `is_tor`");
 
@@ -1921,7 +1932,7 @@ async fn test_advanced_mode_ignores_the_is_tor_column() {
         operator: None,
         pattern: "^/admin$".to_string(),
     }]);
-    let created = Rule::create(&pool, rule)
+    let created = Rule::create(&pool, rule, &IpListStore::empty())
         .await
         .expect("crear la regla avanzada");
 
@@ -1940,7 +1951,7 @@ async fn test_advanced_mode_ignores_the_is_tor_column() {
 
     // El matcheo se alimenta de la tabla (`read_all_active`), no de la proyección
     // de los campos: es la vía de producción.
-    let cache = CacheRule::read_all_active(&pool)
+    let cache = CacheRule::read_all_active(&pool, &IpListStore::empty())
         .await
         .expect("leer las reglas activas");
     let cached = cache
@@ -2245,7 +2256,7 @@ async fn test_unresolvable_operator_row_is_discarded_with_diagnostic() {
     insert_raw_condition(&pool, rule_id, 3, "query", "", "@rx", "union").await;
     insert_raw_condition(&pool, rule_id, 4, "method", "", "@contains", "GET").await;
 
-    let cache = CacheRule::read_all_active(&pool)
+    let cache = CacheRule::read_all_active(&pool, &IpListStore::empty())
         .await
         .expect("leer las reglas activas");
     let cached = cache
@@ -2384,7 +2395,7 @@ async fn test_simple_mode_never_produces_a_string_operator() {
     rule.x_request_id = Some("req-1".to_string());
     rule.is_tor = Some(true);
 
-    let created = Rule::create(&pool, rule)
+    let created = Rule::create(&pool, rule, &IpListStore::empty())
         .await
         .expect("crear la regla en modo simple");
     let rows = stored_conditions(&pool, created.id).await;
@@ -2495,7 +2506,7 @@ async fn test_reading_discards_rx_empty_and_unconditional_with_pattern() {
     // Fila de control válida.
     insert_raw_condition(&pool, rule_id, 2, "query", "", "@rx", "union").await;
 
-    let cache = CacheRule::read_all_active(&pool)
+    let cache = CacheRule::read_all_active(&pool, &IpListStore::empty())
         .await
         .expect("leer las reglas activas");
     let cached = cache
@@ -2867,7 +2878,7 @@ async fn test_pm_and_ipmatch_unresolvable_rows_are_discarded() {
     // Una fila resoluble: sobrevive.
     insert_raw_condition(&pool, rule_id, 3, "path", "", "@pm", "admin").await;
 
-    let cache = CacheRule::read_all_active(&pool)
+    let cache = CacheRule::read_all_active(&pool, &IpListStore::empty())
         .await
         .expect("leer las reglas activas");
     let cached = cache
@@ -3168,7 +3179,7 @@ async fn test_comparator_row_with_non_numeric_pattern_is_discarded() {
     // Fila de control válida
     insert_raw_condition(&pool, rule_id, 1, "path", "", "@rx", "^/admin$").await;
 
-    let cache = CacheRule::read_all_active(&pool)
+    let cache = CacheRule::read_all_active(&pool, &IpListStore::empty())
         .await
         .expect("leer las reglas activas");
     let cached = cache
@@ -3209,7 +3220,7 @@ async fn test_validate_byte_range_row_with_malformed_token_is_discarded() {
     // Fila de control válida
     insert_raw_condition(&pool, rule_id, 1, "path", "", "@rx", "^/admin$").await;
 
-    let cache = CacheRule::read_all_active(&pool)
+    let cache = CacheRule::read_all_active(&pool, &IpListStore::empty())
         .await
         .expect("leer las reglas activas");
     let cached = cache
@@ -3241,7 +3252,7 @@ async fn test_encoding_validator_row_with_non_empty_pattern_is_discarded() {
     // Fila de control válida
     insert_raw_condition(&pool, rule_id, 1, "path", "", "@rx", "^/admin$").await;
 
-    let cache = CacheRule::read_all_active(&pool)
+    let cache = CacheRule::read_all_active(&pool, &IpListStore::empty())
         .await
         .expect("leer las reglas activas");
     let cached = cache
@@ -3285,7 +3296,7 @@ async fn test_new_operators_on_is_tor_are_discarded() {
     // Fila de control válida
     insert_raw_condition(&pool, rule_id, 8, "path", "", "@rx", "^/admin$").await;
 
-    let cache = CacheRule::read_all_active(&pool)
+    let cache = CacheRule::read_all_active(&pool, &IpListStore::empty())
         .await
         .expect("leer las reglas activas");
     let cached = cache
