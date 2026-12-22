@@ -320,6 +320,18 @@ pub enum Operator {
     /// El valor transformado, interpretado como **dirección IP**, **pertenece** a
     /// alguna de las redes de la lista (IPv4 o IPv6, con o sin máscara).
     IpMatch(Vec<IpNetwork>),
+    /// El valor transformado, interpretado como **dirección IP**, **pertenece** a
+    /// alguna de las redes de una **lista gestionada por la app** (D4). El patrón
+    /// es el **nombre** de la lista; las redes se resoluven al compilar la
+    /// condición desde la instantánea del store. Una lista ausente en la
+    /// instantánea se **conserva** con el conjunto vacío (D6): no casa y emite el
+    /// `debug!` que nombra la lista.
+    IpMatchF {
+        /// El nombre de la lista gestionada por la app (D5: patrón = nombre).
+        name: String,
+        /// Las redes de la instantánea, ya parseadas al compilar la condición.
+        networks: Vec<IpNetwork>,
+    },
     // ── F2c-3: nuevos operadores (stubs para tests RED) ──
     /// Valor parseado estrictamente como i64 > umbral.
     Gt(i64),
@@ -362,6 +374,7 @@ impl Operator {
             Self::UnconditionalMatch => "@unconditionalMatch",
             Self::Pm { .. } => "@pm",
             Self::IpMatch(_) => "@ipMatch",
+            Self::IpMatchF { .. } => "@ipMatchF",
             Self::Gt(_) => "@gt",
             Self::Ge(_) => "@ge",
             Self::Lt(_) => "@lt",
@@ -414,6 +427,8 @@ impl Operator {
                     .collect::<Vec<_>>()
                     .join(","),
             ),
+            // D5: el patrón de `@ipMatchF` es el nombre de la lista.
+            Self::IpMatchF { name, .. } => Cow::Borrowed(name),
             Self::Truthy
             | Self::UnconditionalMatch
             | Self::ValidateUrlEncoding
@@ -726,6 +741,7 @@ mod tests {
             | Operator::UnconditionalMatch
             | Operator::Pm { .. }
             | Operator::IpMatch(_)
+            | Operator::IpMatchF { .. }
             | Operator::Gt(_)
             | Operator::Ge(_)
             | Operator::Lt(_)

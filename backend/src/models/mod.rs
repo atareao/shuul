@@ -10,6 +10,7 @@ mod ban_manager;
 pub mod condition;
 mod data;
 pub mod error;
+pub mod ip_list;
 mod ipdata;
 pub mod log_collector;
 mod new_request;
@@ -29,6 +30,7 @@ mod user;
 pub use ban_manager::BanManager;
 pub use data::Data;
 pub use error::AppError as Error;
+pub use ip_list::{IpList, IpListStore, NewIpList, UpdateIpList};
 pub use ipdata::GeoIpService;
 pub use new_request::NewRequest;
 pub use oidc::{JwtValidator, OidcMetadata};
@@ -70,6 +72,11 @@ pub struct AppState {
     pub rate_limiter: Mutex<HashMap<i32, RateLimiter>>, // profile_id → RateLimiter
     pub settings: Mutex<Settings>,
     pub pending_bans: Mutex<Vec<PendingBan>>,
+    /// La instantánea en memoria `nombre → redes` de las listas de IPs que
+    /// resuelve el operador `@ipMatchF` al compilar una condición. Se carga al
+    /// arranque y se refresca tras cada mutación de listas, seguida de
+    /// [`AppState::reload_rules`].
+    pub ip_list_store: IpListStore,
     // SSO / OIDC fields
     pub oidc_metadata: tokio::sync::RwLock<Option<OidcMetadata>>,
     pub jwt_validator: tokio::sync::RwLock<Option<JwtValidator>>,
@@ -85,13 +92,34 @@ impl AppState {
     ///
     /// Returns an error if the database query fails.
     pub async fn reload_rules(&self) -> Result<(), Error> {
-        let rules = CacheRule::read_all_active(&self.pool).await.map_err(|e| {
-            tracing::error!("Failed to reload rules: {e}");
-            Error::Other(format!("Failed to reload rules: {e}"))
-        })?;
+        let rules = CacheRule::read_all_active(&self.pool, &self.ip_list_store)
+            .await
+            .map_err(|e| {
+                tracing::error!("Failed to reload rules: {e}");
+                Error::Other(format!("Failed to reload rules: {e}"))
+            })?;
         if let Ok(mut guard) = self.rules.lock() {
             *guard = rules;
         }
         Ok(())
+    }
+
+    /// Refresca la instantánea de listas de IPs y recarga la caché de reglas.
+    ///
+    /// Es la secuencia que exige todo cambio de lista (alta, edición, borrado o
+    /// renombrado): primero la instantánea —para que las condiciones `@ipMatchF`
+    /// se resuelvan contra las redes nuevas— y después la caché de reglas, cuyas
+    /// condiciones `@ipMatchF` se recompilan tomando esa instantánea.
+    ///
+    /// # Errors
+    ///
+    /// Devuelve un error si la carga de la instantánea o la recarga de reglas
+    /// fallan.
+    pub async fn reload_ip_lists(&self) -> Result<(), Error> {
+        self.ip_list_store.refresh(&self.pool).await.map_err(|e| {
+            tracing::error!("Failed to reload IP lists: {e}");
+            Error::Other(format!("Failed to reload IP lists: {e}"))
+        })?;
+        self.reload_rules().await
     }
 }

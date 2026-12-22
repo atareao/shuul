@@ -384,6 +384,7 @@ mod tests {
 mod db_tests {
     use super::*;
     use crate::models::CacheRule;
+    use crate::models::IpListStore;
     use crate::models::RateLimitProfile;
     use sqlx::sqlite::SqlitePoolOptions;
     use std::collections::HashMap;
@@ -767,7 +768,9 @@ mod db_tests {
         .unwrap();
 
         // WHEN the startup loading logic executes (simulating main.rs)
-        let rules = CacheRule::read_all_active(&pool).await.unwrap_or_default();
+        let rules = CacheRule::read_all_active(&pool, &IpListStore::empty())
+            .await
+            .unwrap_or_default();
         let active_profile_ids: Vec<i32> = rules
             .iter()
             .filter(|r| r.rule.pipeline == "jail" && r.rule.active)

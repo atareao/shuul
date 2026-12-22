@@ -37,7 +37,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use backend::http::rule_router;
 use backend::models::{
-    AppState, BanManager, GeoIpService, RateLimiter, ReadRuleParams, Rule, Settings,
+    AppState, BanManager, GeoIpService, IpListStore, RateLimiter, ReadRuleParams, Rule, Settings,
     StatsCollector, TorService,
 };
 use backend::templates::all_rule_templates;
@@ -92,6 +92,7 @@ fn build_app_state(pool: SqlitePool) -> Arc<AppState> {
         ban_manager: Mutex::new(BanManager::new(3600, false, vec![1], 86400, 30)),
         rate_limiter: Mutex::new(HashMap::<i32, RateLimiter>::new()),
         pending_bans: Mutex::new(Vec::new()),
+        ip_list_store: IpListStore::empty(),
         settings: Mutex::new(Settings::default()),
         oidc_metadata: tokio::sync::RwLock::new(None),
         jwt_validator: tokio::sync::RwLock::new(None),

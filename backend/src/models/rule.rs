@@ -13,6 +13,7 @@ use crate::constants::DEFAULT_PAGE;
 use crate::models::NewRequest;
 use crate::models::condition::{self, Collection, Condition, Operator};
 use crate::models::error::AppError;
+use crate::models::ip_list::IpListStore;
 use crate::models::transformation::TransformationPipeline;
 use aho_corasick::AhoCorasick;
 use chrono::{DateTime, Utc};
@@ -151,7 +152,10 @@ impl CacheRule {
     /// # Errors
     ///
     /// Returns an error if the database query fails.
-    pub async fn read_all_active(pool: &SqlitePool) -> Result<Vec<Self>, Error> {
+    pub async fn read_all_active(
+        pool: &SqlitePool,
+        store: &IpListStore,
+    ) -> Result<Vec<Self>, Error> {
         let sql = "SELECT * FROM rules WHERE active = 1 ORDER BY weight ASC";
         let rows = query(sql).fetch_all(pool).await?;
 
@@ -160,7 +164,7 @@ impl CacheRule {
             let rule = Rule::from_row(row);
             match TransformationPipeline::parse(&rule.transformations) {
                 Ok(_) => {
-                    let conditions = Rule::read_conditions(pool, rule.id).await?;
+                    let conditions = Rule::read_conditions(pool, rule.id, store).await?;
                     rules.push(Self { rule, conditions });
                 },
                 Err(parse_error) => {
@@ -498,6 +502,26 @@ impl CacheRule {
                 },
                 |ip| networks.iter().any(|network| network.contains(ip)),
             ),
+            // `@ipMatchF`: igual que `@ipMatch`, el valor transformado, interpretado
+            // como dirección IP, debe pertenecer a alguna de las redes de la lista
+            // gestionada por la app. Un valor que no es una dirección IP resoluble
+            // **no casa** y emite el `debug!` que nombra la colección, el **valor
+            // descartado** y la regla. El conjunto vacío de la lista (ausente en la
+            // instantánea) tampoco casa, con la misma diagnóstico.
+            Operator::IpMatchF { networks, .. } => transformed.parse::<IpAddr>().map_or_else(
+                |_| {
+                    debug!(
+                        field = condition.collection.field_name(),
+                        key = ?condition.key,
+                        value = %transformed,
+                        rule_id = self.rule.id,
+                        rule_name = %self.rule.name,
+                        "condición no cumplida: el valor no es una dirección IP"
+                    );
+                    false
+                },
+                |ip| networks.iter().any(|network| network.contains(ip)),
+            ),
         };
         if matched && !condition.pipeline.is_empty() {
             // La evidencia usa la clave compuesta `campo[clave]` para las
@@ -702,7 +726,7 @@ fn non_empty_string_pattern(
 /// `@truthy`, `@truthy` fuera de `is_tor`, `@truthy` con clave o
 /// transformaciones—. Todo descarte emite un `warn!` que nombra la causa.
 #[must_use]
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 fn operator_from_row(
     rule_id: i32,
     collection: Collection,
@@ -711,6 +735,7 @@ fn operator_from_row(
     pattern: &str,
     has_key: bool,
     has_transformations: bool,
+    store: &IpListStore,
 ) -> Option<Operator> {
     match (collection, operator_name) {
         (Collection::IsTor, "@truthy") => {
@@ -882,6 +907,45 @@ fn operator_from_row(
             }
             Some(Operator::ValidateUtf8Encoding)
         },
+        (_, "@ipMatchF") => {
+            // `@ipMatchF` exige un nombre de lista no vacío.
+            let list_name = pattern.trim();
+            if list_name.is_empty() {
+                warn!(
+                    rule_id,
+                    collection = %collection_name,
+                    operator = "@ipMatchF",
+                    "condición descartada: el operador «@ipMatchF» exige un nombre de lista no vacío"
+                );
+                return None;
+            }
+            // D6: la lista puede no existir en la instantánea. En tal caso se
+            // **conserva** la condición con el conjunto vacío (no casa) y emite
+            // un `debug!` que nombra la lista ausente.
+            store.get(list_name).map_or_else(
+                || {
+                    // La lista no existe: se conserva con conjunto vacío y emite diagnóstico.
+                    debug!(
+                        rule_id,
+                        collection = %collection_name,
+                        operator = "@ipMatchF",
+                        list_name = %list_name,
+                        "condición «@ipMatchF» referenciada una lista ausente en la instantánea; se conserva con conjunto vacío (no casará)"
+                    );
+                    Some(Operator::IpMatchF {
+                        name: list_name.to_string(),
+                        networks: Vec::new(),
+                    })
+                },
+                |net_arc| {
+                    // La lista existe: se construye el operador con las redes del store.
+                    Some(Operator::IpMatchF {
+                        name: list_name.to_string(),
+                        networks: (*net_arc).clone(),
+                    })
+                },
+            )
+        },
         (_, other) => {
             warn!(
                 rule_id,
@@ -931,7 +995,7 @@ impl ConditionInput {
     /// Devuelve [`AppError::InvalidInput`] —que la API traduce a
     /// `400 Bad Request`— si la condición incumple cualquiera de las reglas
     /// anteriores.
-    pub fn compile(&self) -> Result<Condition, AppError> {
+    pub fn compile(&self, store: &IpListStore) -> Result<Condition, AppError> {
         let Some(collection) = Collection::from_field_name(&self.collection) else {
             return Err(AppError::InvalidInput(format!(
                 "colección desconocida: «{}»",
@@ -968,6 +1032,7 @@ impl ConditionInput {
             self.operator.as_deref(),
             &self.pattern,
             &self.transformations,
+            store,
         )?;
 
         let pipeline = TransformationPipeline::parse(&self.transformations)
@@ -1101,11 +1166,13 @@ fn numeric_operator_from_pattern(
     })
 }
 
+#[allow(clippy::too_many_lines)]
 fn resolve_operator(
     collection: Collection,
     operator: Option<&str>,
     pattern: &str,
     transformations: &str,
+    store: &IpListStore,
 ) -> Result<Operator, AppError> {
     match (collection, operator) {
         (Collection::IsTor, None | Some("@truthy")) => {
@@ -1210,6 +1277,41 @@ fn resolve_operator(
             }
             Ok(Operator::ValidateUtf8Encoding)
         },
+        (_, Some("@ipMatchF")) => {
+            // `@ipMatchF` exige un nombre de lista no vacío.
+            let list_name = pattern.trim();
+            if list_name.is_empty() {
+                return Err(AppError::InvalidInput(format!(
+                    "el operador «@ipMatchF» de la condición «{}» exige un nombre de lista no vacío",
+                    collection.field_name()
+                )));
+            }
+            // D6: la lista puede no existir en la instantánea. En tal caso se
+            // **conserva** la condición con el conjunto vacío (no casa) y emite
+            // un `debug!` que nombra la lista ausente.
+            store.get(list_name).map_or_else(
+                || {
+                    // La lista no existe: se conserva con conjunto vacío y emite diagnóstico.
+                    debug!(
+                        collection = %collection.field_name(),
+                        operator = "@ipMatchF",
+                        list_name = %list_name,
+                        "condición «@ipMatchF» referenciada una lista ausente en la instantánea; se conserva con conjunto vacío (no casará)"
+                    );
+                    Ok(Operator::IpMatchF {
+                        name: list_name.to_string(),
+                        networks: Vec::new(),
+                    })
+                },
+                |net_arc| {
+                    // La lista existe: se construye el operador con las redes del store.
+                    Ok(Operator::IpMatchF {
+                        name: list_name.to_string(),
+                        networks: (*net_arc).clone(),
+                    })
+                },
+            )
+        },
         (_, Some(other)) => Err(AppError::InvalidInput(format!(
             "operador no admitido: «{other}»"
         ))),
@@ -1228,9 +1330,10 @@ fn resolve_operator(
 /// Propaga el [`AppError::InvalidInput`] de la primera condición que no compile.
 pub fn compile_conditions(
     conditions: Option<&[ConditionInput]>,
+    store: &IpListStore,
 ) -> Result<Option<Vec<Condition>>, AppError> {
     conditions
-        .map(|list| list.iter().map(ConditionInput::compile).collect())
+        .map(|list| list.iter().map(|c| c.compile(store)).collect())
         .transpose()
 }
 
@@ -1497,7 +1600,7 @@ impl Rule {
     /// [`Rule::read_conditions_batch`]: una fila irresoluble se descarta con un
     /// `warn!`/`debug!` que la nombra en vez de tumbar la carga. Reutilizarlo
     /// evita que los dos caminos de lectura diverjan.
-    fn condition_from_row(rule_id: i32, row: &SqliteRow) -> Option<Condition> {
+    fn condition_from_row(rule_id: i32, row: &SqliteRow, store: &IpListStore) -> Option<Condition> {
         let collection_name: String = row.get("collection");
         let Some(collection) = Collection::from_field_name(&collection_name) else {
             debug!(
@@ -1520,6 +1623,7 @@ impl Rule {
             &pattern,
             key.is_some(),
             !transformations.is_empty(),
+            store,
         )?;
 
         let pipeline = match TransformationPipeline::parse(&transformations) {
@@ -1568,6 +1672,7 @@ impl Rule {
     pub(crate) async fn read_conditions(
         pool: &SqlitePool,
         rule_id: i32,
+        store: &IpListStore,
     ) -> Result<Vec<Condition>, Error> {
         let sql = "SELECT collection, key, transformations, operator, pattern
                    FROM rule_conditions WHERE rule_id = ? ORDER BY position ASC";
@@ -1575,7 +1680,7 @@ impl Rule {
 
         Ok(rows
             .iter()
-            .filter_map(|row| Self::condition_from_row(rule_id, row))
+            .filter_map(|row| Self::condition_from_row(rule_id, row, store))
             .collect())
     }
 
@@ -1594,6 +1699,7 @@ impl Rule {
     pub(crate) async fn read_conditions_batch(
         pool: &SqlitePool,
         rule_ids: &[i32],
+        store: &IpListStore,
     ) -> Result<BTreeMap<i32, Vec<Condition>>, Error> {
         let mut grouped: BTreeMap<i32, Vec<Condition>> = BTreeMap::new();
         if rule_ids.is_empty() {
@@ -1616,7 +1722,7 @@ impl Rule {
 
         for row in &rows {
             let rule_id: i32 = row.get("rule_id");
-            if let Some(condition) = Self::condition_from_row(rule_id, row) {
+            if let Some(condition) = Self::condition_from_row(rule_id, row, store) {
                 grouped.entry(rule_id).or_default().push(condition);
             }
         }
@@ -1671,7 +1777,11 @@ impl Rule {
     /// Devuelve [`AppError::InvalidInput`] si el pipeline no es un pipeline
     /// admitido o si la especificación de transformaciones contiene un token que no
     /// se reconoce, y un error de base de datos si la consulta falla.
-    pub async fn create(pool: &SqlitePool, rule: NewRule) -> Result<Self, AppError> {
+    pub async fn create(
+        pool: &SqlitePool,
+        rule: NewRule,
+        store: &IpListStore,
+    ) -> Result<Self, AppError> {
         let sql =
             "INSERT INTO rules (name, description, weight, mode, pipeline, transformations, allow,
             is_tor, ip_address, protocol, fqdn, path, query, city_name, country_name,
@@ -1689,7 +1799,7 @@ impl Rule {
         // Las condiciones se compilan y validan **antes** de abrir la transacción y
         // de insertar la fila: una regla con una condición inválida no debe
         // almacenarse (ni su fila ni sus condiciones). `None` significa modo simple.
-        let compiled = compile_conditions(rule.conditions.as_deref())?;
+        let compiled = compile_conditions(rule.conditions.as_deref(), store)?;
         // La fila de `rules` y sus condiciones se escriben en la MISMA
         // transacción: una regla nunca queda almacenada sin el conjunto que
         // describe su matcheo.
@@ -1780,7 +1890,11 @@ impl Rule {
     /// Devuelve [`AppError::InvalidInput`] si el pipeline no es un pipeline
     /// admitido o si la especificación de transformaciones contiene un token que no
     /// se reconoce, y un error de base de datos si la consulta falla.
-    pub async fn update(pool: &SqlitePool, mut rule: UpdateRule) -> Result<Self, AppError> {
+    pub async fn update(
+        pool: &SqlitePool,
+        mut rule: UpdateRule,
+        store: &IpListStore,
+    ) -> Result<Self, AppError> {
         let sql = "UPDATE rules SET
                 name = ?,
                 description = ?,
@@ -1817,7 +1931,7 @@ impl Rule {
         // Se compilan y validan **antes** del `UPDATE`: una edición con una
         // condición inválida no debe modificar la fila ni su conjunto. El `take`
         // evita el movimiento parcial del resto de campos de `rule`.
-        let compiled = compile_conditions(rule.conditions.take().as_deref())?;
+        let compiled = compile_conditions(rule.conditions.take().as_deref(), store)?;
         // El `UPDATE` de la fila y el **reemplazo** de su conjunto de condiciones
         // comparten transacción: editar una regla deja la tabla de condiciones
         // con exactamente el conjunto de la nueva versión.
@@ -2091,6 +2205,7 @@ mod tests {
     use super::*;
     use crate::models::NewRequest;
     use crate::models::condition::{Collection, Condition, Operator};
+    use crate::models::ip_list::IpListStore;
     use crate::models::transformation::TransformationPipeline;
     use chrono::Utc;
     use serial_test::serial;
@@ -2156,6 +2271,11 @@ mod tests {
             updated_at: Utc::now(),
         };
         CacheRule::from_rule(&rule)
+    }
+
+    /// Helper para tests: empty IP list store.
+    fn empty_store() -> IpListStore {
+        IpListStore::empty()
     }
 
     /// Escenario: rule.is_tor = Some(true), request.is_tor = Some(true) → matches
@@ -3028,7 +3148,9 @@ mod tests {
             pattern: String::new(),
         };
 
-        let condition = input.compile().expect("`is_tor`/`@truthy` debe aceptarse");
+        let condition = input
+            .compile(&empty_store())
+            .expect("`is_tor`/`@truthy` debe aceptarse");
 
         assert_eq!(condition.collection, Collection::IsTor);
         assert!(
@@ -3051,7 +3173,7 @@ mod tests {
         };
 
         assert!(
-            input.compile().is_err(),
+            input.compile(&empty_store()).is_err(),
             "`@truthy` fuera de `is_tor` debe rechazarse"
         );
     }
@@ -3068,7 +3190,7 @@ mod tests {
         };
 
         assert!(
-            input.compile().is_err(),
+            input.compile(&empty_store()).is_err(),
             "`@rx` sobre `is_tor` debe rechazarse"
         );
     }
@@ -3085,7 +3207,7 @@ mod tests {
             pattern: "true".to_string(),
         };
         assert!(
-            with_pattern.compile().is_err(),
+            with_pattern.compile(&empty_store()).is_err(),
             "`@truthy` exige patrón vacío"
         );
 
@@ -3096,7 +3218,10 @@ mod tests {
             operator: Some("@truthy".to_string()),
             pattern: String::new(),
         };
-        assert!(with_key.compile().is_err(), "`@truthy` no admite clave");
+        assert!(
+            with_key.compile(&empty_store()).is_err(),
+            "`@truthy` no admite clave"
+        );
 
         let with_transformations = ConditionInput {
             collection: "is_tor".to_string(),
@@ -3106,7 +3231,7 @@ mod tests {
             pattern: String::new(),
         };
         assert!(
-            with_transformations.compile().is_err(),
+            with_transformations.compile(&empty_store()).is_err(),
             "`@truthy` no admite transformaciones"
         );
     }
@@ -3662,7 +3787,7 @@ mod tests {
                 pattern: pattern.to_string(),
             };
 
-            let compiled = input.compile();
+            let compiled = input.compile(&empty_store());
             assert!(
                 compiled.is_ok(),
                 "«{operator}» con patrón no vacío debe compilarse; error: {:?}",
@@ -3693,7 +3818,7 @@ mod tests {
                 pattern: "OS".to_string(),
             };
             assert!(
-                accepted.compile().is_ok(),
+                accepted.compile(&empty_store()).is_ok(),
                 "«{operator}» con patrón no vacío debe aceptarse (control del par)"
             );
 
@@ -3701,7 +3826,7 @@ mod tests {
                 pattern: String::new(),
                 ..accepted
             };
-            let error = rejected.compile().err();
+            let error = rejected.compile(&empty_store()).err();
             assert!(
                 matches!(error, Some(AppError::InvalidInput(_))),
                 "«{operator}» con patrón vacío debe rechazarse con `InvalidInput`; error: {error:?}"
@@ -3719,7 +3844,7 @@ mod tests {
             operator: Some("@unconditionalMatch".to_string()),
             pattern: String::new(),
         };
-        let compiled = accepted.compile();
+        let compiled = accepted.compile(&empty_store());
         assert!(
             compiled.is_ok(),
             "`@unconditionalMatch` con patrón vacío debe aceptarse; error: {:?}",
@@ -3735,7 +3860,7 @@ mod tests {
             pattern: "x".to_string(),
             ..accepted
         };
-        let error = rejected.compile().err();
+        let error = rejected.compile(&empty_store()).err();
         assert!(
             matches!(error, Some(AppError::InvalidInput(_))),
             "`@unconditionalMatch` con patrón debe rechazarse con `InvalidInput`; error: {error:?}"
@@ -3753,7 +3878,7 @@ mod tests {
             pattern: "10.0.0.0/8".to_string(),
         };
 
-        let error = input.compile().err();
+        let error = input.compile(&empty_store()).err();
         assert!(
             matches!(error, Some(AppError::InvalidInput(_))),
             "`@detectSQLi` (reservado para F5, fuera de alcance) debe rechazarse con `InvalidInput`; error: {error:?}"
@@ -3772,7 +3897,7 @@ mod tests {
                 pattern: "x".to_string(),
             };
 
-            let error = input.compile().err();
+            let error = input.compile(&empty_store()).err();
             assert!(
                 matches!(error, Some(AppError::InvalidInput(_))),
                 "«{operator}» sobre la colección booleana debe rechazarse con `InvalidInput`; \
@@ -3793,7 +3918,7 @@ mod tests {
                 pattern: pattern.to_string(),
             };
 
-            let compiled = input.compile();
+            let compiled = input.compile(&empty_store());
             assert!(
                 compiled.is_ok(),
                 "«{pattern}» debe compilarse como `@within`; error: {:?}",
@@ -3828,7 +3953,7 @@ mod tests {
                 pattern: pattern.to_string(),
             };
 
-            let error = input.compile().err();
+            let error = input.compile(&empty_store()).err();
             assert!(
                 matches!(error, Some(AppError::InvalidInput(_))),
                 "«@within» con patrón de solo espacios ({pattern:?}) debe rechazarse con \
@@ -3853,7 +3978,7 @@ mod tests {
             pattern: String::new(),
         };
 
-        let error = input.compile().err();
+        let error = input.compile(&empty_store()).err();
         assert!(
             matches!(error, Some(AppError::InvalidInput(_))),
             "«@rx» con patrón vacío debe rechazarse con `InvalidInput`; error: {error:?}"
@@ -3875,11 +4000,17 @@ mod tests {
         ];
 
         for (collection, name, operator_name, pattern) in cases {
-            let operator =
-                operator_from_row(7, collection, name, operator_name, pattern, false, false)
-                    .unwrap_or_else(|| {
-                        panic!("«{operator_name}» sobre «{name}» debe reconstruirse")
-                    });
+            let operator = operator_from_row(
+                7,
+                collection,
+                name,
+                operator_name,
+                pattern,
+                false,
+                false,
+                &empty_store(),
+            )
+            .unwrap_or_else(|| panic!("«{operator_name}» sobre «{name}» debe reconstruirse"));
             assert_eq!(
                 operator.name(),
                 operator_name,
@@ -3907,6 +4038,7 @@ mod tests {
             "x",
             false,
             false,
+            &empty_store(),
         );
         assert!(
             discarded.is_none(),
@@ -3924,10 +4056,27 @@ mod tests {
     #[serial]
     fn test_operator_from_row_discard_emits_warn_diagnostic() {
         let log = capture_debug(|| {
-            let empty = operator_from_row(7, Collection::Path, "path", "@rx", "", false, false);
+            let empty = operator_from_row(
+                7,
+                Collection::Path,
+                "path",
+                "@rx",
+                "",
+                false,
+                false,
+                &IpListStore::empty(),
+            );
             assert!(empty.is_none(), "«@rx» con patrón vacío debe descartarse");
-            let uncompilable =
-                operator_from_row(7, Collection::Query, "query", "@rx", "(", false, false);
+            let uncompilable = operator_from_row(
+                7,
+                Collection::Query,
+                "query",
+                "@rx",
+                "(",
+                false,
+                false,
+                &IpListStore::empty(),
+            );
             assert!(
                 uncompilable.is_none(),
                 "«@rx» con patrón no compilable debe descartarse"
@@ -3941,6 +4090,7 @@ mod tests {
                 "   ",
                 false,
                 false,
+                &IpListStore::empty(),
             );
             assert!(pm_blank.is_none(), "«@pm» sin patrones debe descartarse");
             // `@ipMatch` con un elemento irresoluble.
@@ -3952,6 +4102,7 @@ mod tests {
                 "10.0.0.0/8,192.168.999.999",
                 false,
                 false,
+                &IpListStore::empty(),
             );
             assert!(
                 ip_unresolvable.is_none(),
@@ -3999,11 +4150,17 @@ mod tests {
         ];
 
         for (collection, name, operator_name, pattern) in cases {
-            let operator =
-                operator_from_row(7, collection, name, operator_name, pattern, false, false)
-                    .unwrap_or_else(|| {
-                        panic!("«{operator_name}» sobre «{name}» debe reconstruirse")
-                    });
+            let operator = operator_from_row(
+                7,
+                collection,
+                name,
+                operator_name,
+                pattern,
+                false,
+                false,
+                &empty_store(),
+            )
+            .unwrap_or_else(|| panic!("«{operator_name}» sobre «{name}» debe reconstruirse"));
             assert_eq!(
                 operator.name(),
                 operator_name,
@@ -4029,6 +4186,7 @@ mod tests {
                 "abc",
                 false,
                 false,
+                &IpListStore::empty(),
             );
             assert!(
                 discarded.is_none(),
@@ -4049,6 +4207,7 @@ mod tests {
                 pattern,
                 false,
                 false,
+                &IpListStore::empty(),
             );
             assert!(
                 discarded.is_none(),
@@ -4061,8 +4220,16 @@ mod tests {
     #[test]
     fn test_operator_from_row_discards_encoding_validator_with_non_empty_pattern() {
         for operator in ["@validateUrlEncoding", "@validateUtf8Encoding"] {
-            let discarded =
-                operator_from_row(7, Collection::Query, "query", operator, "x", false, false);
+            let discarded = operator_from_row(
+                7,
+                Collection::Query,
+                "query",
+                operator,
+                "x",
+                false,
+                false,
+                &empty_store(),
+            );
             assert!(
                 discarded.is_none(),
                 "«{operator}» con patrón no vacío debe descartarse"
@@ -4092,6 +4259,7 @@ mod tests {
                 pattern,
                 false,
                 false,
+                &IpListStore::empty(),
             );
             assert!(
                 discarded.is_none(),
@@ -4106,8 +4274,16 @@ mod tests {
     fn test_operator_from_row_new_operators_discard_emits_warn_diagnostic() {
         let log = capture_debug(|| {
             // Comparador con patrón no numérico
-            let cmp_discarded =
-                operator_from_row(7, Collection::Method, "method", "@gt", "abc", false, false);
+            let cmp_discarded = operator_from_row(
+                7,
+                Collection::Method,
+                "method",
+                "@gt",
+                "abc",
+                false,
+                false,
+                &IpListStore::empty(),
+            );
             assert!(cmp_discarded.is_none());
 
             // `@validateByteRange` con token mal formado
@@ -4119,6 +4295,7 @@ mod tests {
                 "10,300-400",
                 false,
                 false,
+                &IpListStore::empty(),
             );
             assert!(vbr_discarded.is_none());
 
@@ -4131,12 +4308,21 @@ mod tests {
                 "x",
                 false,
                 false,
+                &IpListStore::empty(),
             );
             assert!(enc_discarded.is_none());
 
             // Comparador sobre `is_tor`
-            let tor_discarded =
-                operator_from_row(7, Collection::IsTor, "is_tor", "@gt", "100", false, false);
+            let tor_discarded = operator_from_row(
+                7,
+                Collection::IsTor,
+                "is_tor",
+                "@gt",
+                "100",
+                false,
+                false,
+                &empty_store(),
+            );
             assert!(tor_discarded.is_none());
         });
 
@@ -4779,7 +4965,7 @@ mod tests {
             operator: Some("@pm".to_string()),
             pattern: "curl wget nikto".to_string(),
         };
-        let compiled = accepted.compile();
+        let compiled = accepted.compile(&empty_store());
         assert!(
             compiled.is_ok(),
             "`@pm` con una lista de palabras debe compilarse; error: {:?}",
@@ -4797,7 +4983,7 @@ mod tests {
                 pattern: pattern.to_string(),
                 ..accepted.clone()
             };
-            let error = rejected.compile().err();
+            let error = rejected.compile(&empty_store()).err();
             assert!(
                 matches!(error, Some(AppError::InvalidInput(_))),
                 "`@pm` con el patrón {pattern:?} debe rechazarse con `InvalidInput`; error: {error:?}"
@@ -4817,7 +5003,7 @@ mod tests {
             operator: Some("@ipMatch".to_string()),
             pattern: "10.0.0.0/8, 192.168.1.100, 2001:db8::/32".to_string(),
         };
-        let compiled = accepted.compile();
+        let compiled = accepted.compile(&empty_store());
         assert!(
             compiled.is_ok(),
             "`@ipMatch` con direcciones y rangos debe compilarse; error: {:?}",
@@ -4839,7 +5025,7 @@ mod tests {
                 pattern: pattern.to_string(),
                 ..accepted.clone()
             };
-            let error = rejected.compile().err();
+            let error = rejected.compile(&empty_store()).err();
             assert!(
                 matches!(error, Some(AppError::InvalidInput(_))),
                 "`@ipMatch` con el patrón {pattern:?} debe rechazarse con `InvalidInput`; error: {error:?}"
@@ -4858,7 +5044,7 @@ mod tests {
                 operator: Some(operator.to_string()),
                 pattern: pattern.to_string(),
             };
-            let error = input.compile().err();
+            let error = input.compile(&empty_store()).err();
             assert!(
                 matches!(error, Some(AppError::InvalidInput(_))),
                 "«{operator}» sobre `is_tor` debe rechazarse con `InvalidInput`; error: {error:?}"
@@ -4920,7 +5106,7 @@ mod tests {
                 operator: Some(operator.to_string()),
                 pattern: "100".to_string(),
             };
-            let condition = input.compile().unwrap_or_else(|error| {
+            let condition = input.compile(&empty_store()).unwrap_or_else(|error| {
                 panic!("«{operator}» con patrón entero debe compilar: {error}")
             });
             assert_eq!(
@@ -4943,7 +5129,7 @@ mod tests {
                     operator: Some(operator.to_string()),
                     pattern: pattern.to_string(),
                 };
-                let error = input.compile().err();
+                let error = input.compile(&empty_store()).err();
                 assert!(
                     matches!(error, Some(AppError::InvalidInput(_))),
                     "«{operator}» con patrón «{pattern}» debe rechazarse con `InvalidInput`; error: {error:?}"
@@ -4964,7 +5150,7 @@ mod tests {
                 operator: Some(operator.to_string()),
                 pattern: overflow.clone(),
             };
-            let error = input.compile().err();
+            let error = input.compile(&empty_store()).err();
             assert!(
                 matches!(error, Some(AppError::InvalidInput(_))),
                 "«{operator}» con patrón que desborda i64 debe rechazarse; error: {error:?}"
@@ -4983,7 +5169,7 @@ mod tests {
             pattern: "10,13,32-126".to_string(),
         };
         let condition = input
-            .compile()
+            .compile(&empty_store())
             .expect("`@validateByteRange` con patrón válido debe compilar");
         assert_eq!(
             condition.operator.name(),
@@ -5003,7 +5189,7 @@ mod tests {
                 operator: Some("@validateByteRange".to_string()),
                 pattern: pattern.to_string(),
             };
-            let error = input.compile().err();
+            let error = input.compile(&empty_store()).err();
             assert!(
                 matches!(error, Some(AppError::InvalidInput(_))),
                 "`@validateByteRange` con token mal formado «{pattern}» debe rechazarse; error: {error:?}"
@@ -5021,7 +5207,7 @@ mod tests {
             operator: Some("@validateByteRange".to_string()),
             pattern: "200-100".to_string(),
         };
-        let error = input.compile().err();
+        let error = input.compile(&empty_store()).err();
         assert!(
             matches!(error, Some(AppError::InvalidInput(_))),
             "`@validateByteRange` con min > max debe rechazarse; error: {error:?}"
@@ -5039,7 +5225,7 @@ mod tests {
                 operator: Some("@validateByteRange".to_string()),
                 pattern: pattern.to_string(),
             };
-            let error = input.compile().err();
+            let error = input.compile(&empty_store()).err();
             assert!(
                 matches!(error, Some(AppError::InvalidInput(_))),
                 "`@validateByteRange` con valor fuera de 0-255 «{pattern}» debe rechazarse; error: {error:?}"
@@ -5057,7 +5243,7 @@ mod tests {
             operator: Some("@validateByteRange".to_string()),
             pattern: String::new(),
         };
-        let error = input.compile().err();
+        let error = input.compile(&empty_store()).err();
         assert!(
             matches!(error, Some(AppError::InvalidInput(_))),
             "`@validateByteRange` con patrón vacío debe rechazarse; error: {error:?}"
@@ -5075,7 +5261,7 @@ mod tests {
                 operator: Some(operator.to_string()),
                 pattern: String::new(),
             };
-            let condition = input.compile().unwrap_or_else(|error| {
+            let condition = input.compile(&empty_store()).unwrap_or_else(|error| {
                 panic!("«{operator}» con patrón vacío debe compilar: {error}")
             });
             assert_eq!(
@@ -5097,7 +5283,7 @@ mod tests {
                 operator: Some(operator.to_string()),
                 pattern: "x".to_string(),
             };
-            let error = input.compile().err();
+            let error = input.compile(&empty_store()).err();
             assert!(
                 matches!(error, Some(AppError::InvalidInput(_))),
                 "«{operator}» con patrón no vacío debe rechazarse; error: {error:?}"
@@ -5126,7 +5312,7 @@ mod tests {
                 operator: Some(operator.to_string()),
                 pattern: pattern.to_string(),
             };
-            let error = input.compile().err();
+            let error = input.compile(&empty_store()).err();
             assert!(
                 matches!(error, Some(AppError::InvalidInput(_))),
                 "«{operator}» sobre `is_tor` debe rechazarse con `InvalidInput`; error: {error:?}"

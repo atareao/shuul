@@ -548,3 +548,17 @@ describe("operatorRequiresPattern", () => {
     expect(trueCount + falseCount).toBe(17);
   });
 });
+
+// ─── F2c-t: el operador `@ipMatchF` entra al catálogo ─────────────────────────
+// Escenario del delta `waf-ipmatchf-ip-lists`: `@ipMatchF` es el operador nuevo
+// de F2c-t —compara la IP de la petición contra la instantánea de una lista de
+// direcciones/CIDR gestionada por la app—, y por tanto ha de aparecer en el
+// catálogo de operadores editables que consume el editor de la condición. Este
+// es el RED de la tarea 1.6: hoy `@ipMatchF` no está en `CONDITION_OPERATORS`,
+// así que el test falla hasta la implementación (taria 2.8 del change).
+describe("el catálogo de operadores con `@ipMatchF` (F2c-t)", () => {
+  it("CONDITION_OPERATORS incluye `@ipMatchF`", () => {
+    const catalog: readonly string[] = CONDITION_OPERATORS;
+    expect(catalog).toContain("@ipMatchF");
+  });
+});

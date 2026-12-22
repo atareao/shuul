@@ -36,7 +36,8 @@ pub fn stats_router() -> Router<Arc<AppState>> {
 mod tests {
     use super::*;
     use crate::models::{
-        BanManager, CacheRule, GeoIpService, Rule, Settings, StatsCollector, TorService,
+        BanManager, CacheRule, GeoIpService, IpListStore, Rule, Settings, StatsCollector,
+        TorService,
     };
     use axum::body::to_bytes;
     use axum::extract::State;
@@ -194,6 +195,7 @@ mod tests {
             rate_limiter: Mutex::new(HashMap::new()),
             settings: Mutex::new(settings),
             pending_bans: Mutex::new(Vec::new()),
+            ip_list_store: IpListStore::empty(),
             oidc_metadata: tokio::sync::RwLock::new(None),
             jwt_validator: tokio::sync::RwLock::new(None),
             oidc_states: tokio::sync::Mutex::new(HashMap::new()),
