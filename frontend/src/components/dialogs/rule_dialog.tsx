@@ -183,6 +183,9 @@ export default function RuleDialog({
   const [error, setError] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<RateLimitProfile[]>([]);
   const [profilesLoading, setProfilesLoading] = useState(false);
+  // IP lists for @ipMatchF operator selector
+  const [ipLists, setIpLists] = useState<Array<{ id: number; name: string }>>([]);
+  const [ipListsLoading, setIpListsLoading] = useState(false);
   // El modo se infiere al inicializar: una regla nueva abre en simple y una
   // cargada compara sus condiciones con la proyección de sus 14 campos. La
   // inferencia se calcula **una sola vez** y alimenta ambos estados.
@@ -258,6 +261,36 @@ export default function RuleDialog({
       }
     };
     loadProfiles();
+  }, []);
+
+  // Load IP lists for @ipMatchF selector
+  useEffect(() => {
+    const loadIpLists = async () => {
+      setIpListsLoading(true);
+      const token = localStorage.getItem("token");
+      try {
+        const response = await fetch(`${BASE_URL}/api/v1/ip-lists`, {
+          headers: {
+            "Content-Type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+        });
+        if (response.ok) {
+          const json = await response.json();
+          if (json.data) {
+            setIpLists(json.data);
+          }
+        } else if (response.status === 401) {
+          window.location.href = "/";
+          return;
+        }
+      } catch {
+        // Silently fail — IP lists are optional for the selector
+      } finally {
+        setIpListsLoading(false);
+      }
+    };
+    loadIpLists();
   }, []);
 
   // Actualizar formValues cuando cambia selectedItem o dialogMode
@@ -586,7 +619,7 @@ export default function RuleDialog({
         if (row.collection === "is_tor") {
           continue;
         }
-        const error = validatePatternForOperator(row.operator, row.pattern);
+        const error = validatePatternForOperator(row.operator, row.pattern, row.ipListId);
         if (error) {
           patternErrorUids.add(row.uid);
         }
@@ -891,6 +924,8 @@ export default function RuleDialog({
       onUpdate={updateCondition}
       onOperatorChange={updateConditionOperator}
       onInsertTransformation={insertConditionTransformation}
+      ipLists={ipLists}
+      ipListsLoading={ipListsLoading}
     />
   );
 

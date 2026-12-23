@@ -55,6 +55,8 @@ export default function ConditionEditor({
   onUpdate,
   onOperatorChange,
   onInsertTransformation,
+  ipLists,
+  ipListsLoading,
 }: ConditionEditorProps) {
   /**
    * Una fila del editor de condiciones.
@@ -135,8 +137,41 @@ export default function ConditionEditor({
             su contrato es el patrón vacío y dejar el anterior en la fila produciría
             un `400` al guardar. El borrador lo conserva para que volver a otro
             operador lo recupere.
+
+            Para `@ipMatchF` el patrón se sustituye por un selector de IP list:
+            el operador compara contra las direcciones en la lista, no contra un
+            patrón escrito a mano.
           */}
-          {!isTor && operatorRequiresPattern(row.operator) && (
+          {!isTor && row.operator === "@ipMatchF" ? (
+            <Flex align="start" gap="small">
+              <Text style={{ width: LABEL_WIDTH, flexShrink: 0, paddingTop: 4 }}>
+                {t("IP List")}
+              </Text>
+              <Flex vertical gap={4} style={{ width: "100%" }}>
+                <Select<number>
+                  style={{ width: "100%" }}
+                  aria-label={t("IP List")}
+                  placeholder={t("Select an IP list")}
+                  value={row.ipListId}
+                  onChange={(value) => onUpdate(row.uid, { ipListId: value })}
+                  loading={ipListsLoading}
+                  disabled={disabled || ipListsLoading}
+                  options={(ipLists ?? []).map((list) => ({
+                    value: list.id,
+                    label: list.name,
+                  }))}
+                  allowClear
+                  virtual={false}
+                />
+                {invalidPatternUids.includes(row.uid) && (
+                  <Text type="danger" role="alert">
+                    {validatePatternForOperator(row.operator, row.pattern, row.ipListId) ??
+                      t("This IP list is required")}
+                  </Text>
+                )}
+              </Flex>
+            </Flex>
+          ) : !isTor && operatorRequiresPattern(row.operator) ? (
             <Flex align="start" gap="small">
               <Text style={{ width: LABEL_WIDTH, flexShrink: 0, paddingTop: 4 }}>
                 {t("Pattern")}
@@ -160,7 +195,7 @@ export default function ConditionEditor({
                 )}
               </Flex>
             </Flex>
-          )}
+          ) : null}
           {!isTor && (
             <Flex vertical gap={4}>
               <Flex align="center" gap="small">

@@ -164,34 +164,34 @@ function conditionRows(): HTMLElement[] {
 }
 
 /**
- * El desplegable abierto de un `Select` de antd, acotado por `aria-controls`.
+ * El desplegable abierto de un `Select` de antd, detectado por aparición tras click.
  *
- * El desplegable vive en un portal fuera de la fila, así que no se puede acotar
- * con `within(row)`. antd lo asocia al `combobox` por `aria-controls`, que apunta
- * al `id` del `listbox` de **ese** selector: es la forma de elegir el de esta
- * fila aunque otro tenga el suyo montado —tras abrirse una vez, antd deja el
- * `listbox` en el DOM—.
+ * En entorno de test (jsdom) antd no cierra el dropdown anterior al abrir otro,
+ * así que hay varios `.ant-select-dropdown` visibles a la vez. Para elegir el
+ * correcto, capturamos los dropdowns existentes *antes* del click y esperamos
+ * a que aparezca uno *nuevo* con un `listbox` dentro.
  */
 async function openDropdown(
   user: UserEvent,
   combobox: HTMLElement,
   label: string,
 ): Promise<HTMLElement> {
+  // Capturar dropdowns existentes antes del click
+  const before = new Set(document.querySelectorAll<HTMLElement>(".ant-select-dropdown"));
   await user.click(combobox);
-  const listboxId = combobox.getAttribute("aria-controls");
-  const listbox = listboxId
-    ? await waitFor(() => {
-        const found = document.getElementById(listboxId);
-        if (!found) {
-          throw new Error(`${label} listbox ${listboxId} not found`);
+  // Esperar a que exista un dropdown que no estuviera antes y tenga listbox
+  const dropdown = await waitFor(() => {
+    const after = document.querySelectorAll<HTMLElement>(".ant-select-dropdown");
+    for (const d of after) {
+      if (!before.has(d)) {
+        const listbox = d.querySelector('[role="listbox"]');
+        if (listbox) {
+          return d;
         }
-        return found;
-      })
-    : await screen.findByRole("listbox");
-  const dropdown = listbox.closest<HTMLElement>(".ant-select-dropdown");
-  if (!dropdown) {
+      }
+    }
     throw new Error(`${label} dropdown not found`);
-  }
+  });
   return dropdown;
 }
 

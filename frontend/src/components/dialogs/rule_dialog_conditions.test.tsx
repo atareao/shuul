@@ -991,7 +991,7 @@ describe("RuleDialog: el operador por fila", () => {
     vi.unstubAllGlobals();
   });
 
-  it("el operador recibido se refleja en el selector, que ofrece los 17 operadores editables", async () => {
+  it("el operador recibido se refleja en el selector, que ofrece los 18 operadores editables", async () => {
     const user = userEvent.setup();
     stubFetch();
 
@@ -1019,6 +1019,7 @@ describe("RuleDialog: el operador por fila", () => {
       "@unconditionalMatch",
       "@pm",
       "@ipMatch",
+      "@ipMatchF",
       "@gt",
       "@ge",
       "@lt",
@@ -1470,7 +1471,7 @@ describe("RuleDialog: catálogo de operadores con los 8 nuevos (F2c-3)", () => {
     vi.unstubAllGlobals();
   });
 
-  it("el selector ofrece los 17 operadores editables, con `@rx` primero", async () => {
+  it("el selector ofrece los 18 operadores editables, con `@rx` primero", async () => {
     const user = userEvent.setup();
     stubFetch();
 
@@ -1485,8 +1486,8 @@ describe("RuleDialog: catálogo de operadores con los 8 nuevos (F2c-3)", () => {
       .getAllByRole("option")
       .map((option) => option.textContent);
 
-    // 17 editables: 9 anteriores + 5 comparadores + 3 validadores = 17 (@truthy no editable)
-    expect(options).toHaveLength(17);
+    // 18 editables: 9 anteriores + 2 de F2c-2 + 5 comparadores + 3 validadores = 18 (@truthy no editable)
+    expect(options).toHaveLength(18);
     expect(options[0]).toBe("@rx");
     expect(options).toEqual([
       "@rx",
@@ -1498,6 +1499,7 @@ describe("RuleDialog: catálogo de operadores con los 8 nuevos (F2c-3)", () => {
       "@unconditionalMatch",
       "@pm",
       "@ipMatch",
+      "@ipMatchF",
       "@gt",
       "@ge",
       "@lt",
@@ -1524,12 +1526,12 @@ describe("RuleDialog: catálogo de operadores con los 8 nuevos (F2c-3)", () => {
     expect(within(rows[0]).getByText("@rx")).toBeInTheDocument();
   });
 
-  it("el tipo `ConditionOperator` tiene 18 variantes y `EditableConditionOperator` 17", async () => {
+  it("el tipo `ConditionOperator` tiene 19 variantes y `EditableConditionOperator` 18", async () => {
     // Este test solo verifica que los tipos compilan con el número correcto de variantes.
     // Si el número cambia, TypeScript fallará en la importación de los tipos.
     const { CONDITION_OPERATORS } = await import("@/models/rule");
-    expect(CONDITION_OPERATORS).toHaveLength(17);
-    expect(new Set(CONDITION_OPERATORS).size).toBe(17);
+    expect(CONDITION_OPERATORS).toHaveLength(18);
+    expect(new Set(CONDITION_OPERATORS).size).toBe(18);
     // `@truthy` no está en el catálogo editable
     expect(CONDITION_OPERATORS).not.toContain("@truthy");
     // Los 8 nuevos están presentes

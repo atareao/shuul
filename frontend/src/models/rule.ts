@@ -158,6 +158,7 @@ export type ConditionOperator =
   | "@unconditionalMatch"
   | "@pm"
   | "@ipMatch"
+  | "@ipMatchF"
   | "@gt"
   | "@ge"
   | "@lt"
@@ -169,7 +170,7 @@ export type ConditionOperator =
   | "@truthy";
 
 /**
- * El operador de una fila del editor: los diecisiete editables, sin `@truthy`.
+ * El operador de una fila del editor: los dieciocho editables, sin `@truthy`.
  *
  * La booleana `is_tor` fija su operador al serializar y su fila no ofrece
  * selector, así que el borrador de una fila nunca elige `@truthy`.
@@ -177,7 +178,7 @@ export type ConditionOperator =
 export type EditableConditionOperator = Exclude<ConditionOperator, "@truthy">;
 
 /**
- * Los diecisiete operadores editables, con `@rx` primero.
+ * Los dieciocho operadores editables, con `@rx` primero.
  *
  * Es el catálogo del selector de operador del editor —`@rx` por defecto, los
  * seis operadores de cadena de Coraza, los dos de F2c-2, los cinco comparadores
@@ -201,6 +202,7 @@ export const CONDITION_OPERATORS: readonly EditableConditionOperator[] = [
   "@unconditionalMatch",
   "@pm",
   "@ipMatch",
+  "@ipMatchF",
   "@gt",
   "@ge",
   "@lt",
