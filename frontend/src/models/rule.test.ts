@@ -275,6 +275,7 @@ describe("los catálogos de operadores", () => {
       "@unconditionalMatch",
       "@pm",
       "@ipMatch",
+      "@ipMatchF",
       "@gt",
       "@ge",
       "@lt",
@@ -286,8 +287,8 @@ describe("los catálogos de operadores", () => {
     ];
 
     expect([...CONDITION_OPERATORS]).toEqual([...expected]);
-    expect(CONDITION_OPERATORS).toHaveLength(17);
-    expect(new Set(CONDITION_OPERATORS).size).toBe(17);
+    expect(CONDITION_OPERATORS).toHaveLength(18);
+    expect(new Set(CONDITION_OPERATORS).size).toBe(18);
 
     // `@truthy` no es una elección del editor: la fila `is_tor` lo fija.
     const catalog: readonly string[] = CONDITION_OPERATORS;
@@ -467,6 +468,7 @@ describe("projectConditions", () => {
       "@unconditionalMatch",
       "@pm",
       "@ipMatch",
+      "@ipMatchF",
       "@gt",
       "@ge",
       "@lt",
@@ -543,9 +545,9 @@ describe("operatorRequiresPattern", () => {
         falseCount++;
       }
     }
-    expect(trueCount).toBe(14);
+    expect(trueCount).toBe(15);
     expect(falseCount).toBe(3);
-    expect(trueCount + falseCount).toBe(17);
+    expect(trueCount + falseCount).toBe(18);
   });
 });
 

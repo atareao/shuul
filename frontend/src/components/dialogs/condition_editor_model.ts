@@ -41,6 +41,10 @@ export type ConditionMode = "simple" | "advanced";
  * cuya colección `is_tor` fija su operador al serializar y no ofrece selector).
  * El valor por defecto de una fila nueva es `@rx`, el mismo que la API asume
  * cuando el campo se omite.
+ *
+ * `ipListId` es el identificador de la IP list seleccionada para el operador
+ * `@ipMatchF`. Es opcional porque sólo tiene sentido para `@ipMatchF`, y las
+ * demás operadores no lo usan.
  */
 export interface DraftCondition {
   uid: number;
@@ -49,6 +53,7 @@ export interface DraftCondition {
   transformations: string;
   operator: EditableConditionOperator;
   pattern: string;
+  ipListId?: number;
 }
 
 /**
@@ -135,6 +140,8 @@ export function conditionToDraft(condition: Condition): DraftCondition {
     transformations: condition.transformations,
     operator: editableOperator(condition.operator),
     pattern: condition.pattern,
+    // @ipMatchF usa ipListId; el resto de operadores no lo usan
+    ipListId: undefined,
   };
 }
 
@@ -290,7 +297,21 @@ export function validateEncodingValidatorPattern(pattern: string): string | null
 export function validatePatternForOperator(
   operator: EditableConditionOperator,
   pattern: string,
+  ipListId?: number,
 ): string | null {
+  // @ipMatchF demands un IP list selected (stored in ipListId)
+  if (operator === "@ipMatchF") {
+    if (ipListId === undefined) {
+      return "This IP list is required";
+    }
+    // When an IP list is selected, pattern should be empty
+    // (the IP list provides the patterns)
+    if (pattern.trim() !== "") {
+      return "Pattern must be empty when IP list is selected";
+    }
+    return null;
+  }
+
   switch (operator) {
     case "@gt":
     case "@ge":
@@ -316,7 +337,7 @@ export function validatePatternForOperator(
  *
  * `key` viaja con la clave sólo en las colecciones que la exigen y como `null` en
  * el resto —nunca ausente—. El operador es el elegido en la fila (`row.operator`)
- * salvo en la booleana `is_tor`, cuya fila no ofrece elección: fija `@truthy`.
+ * salvo en la booleana `is_tor`, cuya fila no oferece elección: fija `@truthy`.
  * Una fila `is_tor` no lleva patrón ni transformaciones —no tienen sentido para un
  * booleano—, así que viajan vacíos.
  *
@@ -324,6 +345,9 @@ export function validatePatternForOperator(
  * contrato exige el patrón **vacío**, así que se envía vacío aunque el borrador
  * conserve el anterior —el campo está oculto— para que volver a otro operador lo
  * recupere.
+ *
+ * Para `@ipMatchF` el patrón se obtiene de la IP list seleccionada, no de un campo
+ * de texto. El patrón viaja vacío cuando se tiene un IP list elegida.
  */
 export function serializeCondition(row: DraftCondition): Condition {
   if (row.collection === "is_tor") {
@@ -340,7 +364,7 @@ export function serializeCondition(row: DraftCondition): Condition {
     key: collectionRequiresKey(row.collection) ? row.key : null,
     transformations: row.transformations,
     operator: row.operator,
-    pattern: operatorRequiresPattern(row.operator) ? row.pattern : "",
+    pattern: row.operator === "@ipMatchF" ? "" : operatorRequiresPattern(row.operator) ? row.pattern : "",
   };
 }
 
@@ -393,6 +417,7 @@ export function newDraftCondition(): DraftCondition {
     transformations: "",
     operator: "@rx",
     pattern: "",
+    ipListId: undefined,
   };
 }
 
@@ -427,4 +452,7 @@ export interface ConditionEditorProps {
   onUpdate: (uid: number, patch: Partial<DraftCondition>) => void;
   onOperatorChange: (uid: number, operator: EditableConditionOperator) => void;
   onInsertTransformation: (uid: number, token: string) => void;
+  // Listas de IPs disponibles para el selector de @ipMatchF
+  ipLists?: Array<{ id: number; name: string }>;
+  ipListsLoading?: boolean;
 }
