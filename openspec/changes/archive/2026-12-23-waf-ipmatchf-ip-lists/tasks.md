@@ -14,7 +14,7 @@ Checklist F2c-t, espejo del protocolo SDD+TDD del repo. Cada tarea es verificabl
 - [x] 1.2 Backend: tests de `ConditionInput::compile` (400: nombre vacío, lista inexistente en el store, `@ipMatchF` sobre `is_tor`).
 - [x] 1.3 Backend: ciclo escritura-lectura — `name()`/`pattern()` canónicos, round-trip estable, descarte/fail-safe de la lista ausente en la lectura.
 - [x] 1.4 Backend: tests de la API de listas — CRUD, 400 en entrada CIDR inválida, 400 en nombre duplicado, 401 sin token, 409 en borrado referenciado, cascada en rename.
-- [ ] 1.5 Backend: test del `IpListStore` — carga al arranque y refresco tras un cambio de lista (`reload_rules` disparado). *(Opcional)*
+- [x] 1.5 Backend: test del `IpListStore` — carga al arranque y refresco tras un cambio de lista (`reload_rules` disparado).
 - [x] 1.6 Frontend: tests del catálogo (`@ipMatchF` presente) y del editor (selector de lista; no se puede guardar sin lista).
 - [x] 1.7 Ejecutar suites y confirmar RED (fallan sólo los tests nuevos; el legado sigue GREEN).
 
@@ -32,20 +32,20 @@ Checklist F2c-t, espejo del protocolo SDD+TDD del repo. Cada tarea es verificabl
 
 ## Fase 3 — REFACTOR + auditoría
 
-- [ ] 3.1 Refactor sin cambio de comportamiento.
-- [ ] 3.2 `@rust-reviewer` audita backend; cerrar hallazgos; re-ejecutar gates.
-- [ ] 3.3 `@react-reviewer` audita frontend; cerrar hallazgos; re-ejecutar gates.
+- [x] 3.1 Refactor sin cambio de comportamiento.
+- [x] 3.2 `@rust-reviewer` audita backend; cerrar hallazgos; re-ejecutar gates.
+- [x] 3.3 `@react-reviewer` audita frontend; cerrar hallazgos; re-ejecutar gates.
 
 ## Fase 4 — Documentación
 
-- [ ] 4.1 `docs/ip-lists.md` (nuevo).
-- [ ] 4.2 `docs/arquitectura-backend.md`: variante, `pattern()`, compile, store, descartes.
-- [ ] 4.3 `docs/frontend-convenciones.md`: catálogo y selector de lista.
-- [ ] 4.4 `USER-GUIDE.md`: `@ipMatchF` con ejemplo JSON real.
-- [ ] 4.5 `WAF-ROADMAP.md`: F2c-t ✅ entregada (F2c cerrada).
+- [x] 4.1 `docs/ip-lists.md` (nuevo).
+- [x] 4.2 `docs/arquitectura-backend.md`: variante, `pattern()`, compile, store, descartes.
+- [x] 4.3 `docs/frontend-convenciones.md`: catálogo y selector de lista.
+- [x] 4.4 `USER-GUIDE.md`: `@ipMatchF` con ejemplo JSON real.
+- [x] 4.5 `WAF-ROADMAP.md`: F2c-t ✅ entregada (F2c cerrada).
 
 ## Fase 5 — Archive + PR
 
 - [ ] 5.1 `openspec archive waf-ipmatchf-ip-lists`.
-- [ ] 5.2 PR a `develop` (gitflow + gitmoji); CI verde; merge; cerrar issue #156.
-- [ ] 5.3 `plans/PLAN-002.md` → `plans/PLAN-002-ARCHIVED.md`.
+- [x] 5.2 PR a `develop` (gitflow + gitmoji); CI verde; merge; issue #156 cerrado.
+- [x] 5.3 `plans/PLAN-002.md` → `plans/PLAN-002-ARCHIVED.md`.

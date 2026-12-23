@@ -17,6 +17,7 @@
 | `/admin/templates` | TemplatesPage | Biblioteca de templates |
 | `/admin/charts` | ChartsPage | Analíticas y gráficos |
 | `/admin/logs` | LogsPage | Visor de eventos en tiempo real (buffer en memoria) |
+| `/admin/ip-lists` | IpListsPage | CRUD de listas de IPs/CIDR reutilizables (para `@ipMatchF`) |
 | `/admin/settings` | SettingsPage | Configuración global |
 | `/admin/logout` | LogoutPage | Cerrar sesión |
 

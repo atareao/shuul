@@ -27,3 +27,16 @@ CREATE TABLE ip_list_entries (
 );
 
 CREATE INDEX idx_ip_list_entries_ip_list_id ON ip_list_entries(ip_list_id);
+
+-- Trigger: evita borrar una lista si hay reglas @ipMatchF que la referencian.
+-- La API ya devuelve 409, pero este trigger protege también contra DELETE
+-- directo en la BD (consola, scripts, rollback de versión antigua).
+CREATE TRIGGER ip_lists_referenced_by_ipmatchf
+BEFORE DELETE ON ip_lists
+BEGIN
+    SELECT RAISE(ABORT, 'ip list referenced by @ipMatchF rule')
+    WHERE EXISTS (
+        SELECT 1 FROM rule_conditions
+        WHERE operator = '@ipMatchF' AND pattern = OLD.name
+    );
+END;

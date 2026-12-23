@@ -70,6 +70,16 @@ async fn create_migrated_pool() -> SqlitePool {
 /// la de `rule_conditions` sin `is_tor` es la creación de la tabla, la que
 /// menciona ambas es el backfill de `is_tor`. En RED la de `is_tor` no existe y
 /// su hueco queda `None`.
+/// Pool `SQLite` en memoria con todas las migraciones **excepto** las dos de
+/// `rule_conditions`, que se devuelven aparte: la que **crea** la tabla (F2b-1) y
+/// la que **proyecta** `is_tor` (F2b-3).
+///
+/// Sirve para simular una base ya desplegada antes de F2b-1 (el test de su
+/// backfill) y antes de F2b-3 (el test del backfill de `is_tor`). Las dos
+/// migraciones se localizan por su **contenido** \u2014y nunca por un n\u00famero m\u00e1gico\u2014:
+/// la de `rule_conditions` sin `is_tor` es la creación de la tabla, la que
+/// menciona ambas es el backfill de `is_tor`. En RED la de `is_tor` no existe y
+/// su hueco queda `None`.
 async fn migrated_pool_without_conditions_migrations()
 -> (SqlitePool, Option<String>, Option<String>) {
     let opts = SqliteConnectOptions::from_str("sqlite::memory:")
@@ -92,9 +102,9 @@ async fn migrated_pool_without_conditions_migrations()
     let mut is_tor_sql: Option<String> = None;
     for migration in &migrations {
         let sql = migration.sql.as_ref();
-        let mentions_rule_conditions =
-            migration.description.contains("rule_conditions") || sql.contains("rule_conditions");
-        let mentions_is_tor = migration.description.contains("is_tor") || sql.contains("is_tor");
+        let desc = &migration.description;
+        let mentions_rule_conditions = desc.contains("rule_conditions");
+        let mentions_is_tor = desc.contains("is_tor");
         if mentions_rule_conditions && mentions_is_tor {
             is_tor_sql = Some(sql.to_string());
             continue;
@@ -115,6 +125,21 @@ async fn migrated_pool_without_conditions_migrations()
     }
 
     (pool, create_sql, is_tor_sql)
+}
+
+/// Ejecuta un SQL que puede contener múltiples sentencias separadas por punto y coma.
+/// Ignora sentencias vacías y comentarios de línea.
+async fn execute_multi_statement(pool: &SqlitePool, sql: &str) -> Result<(), sqlx::Error> {
+    let statements: Vec<&str> = sql
+        .split(';')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !s.starts_with("--"))
+        .collect();
+    
+    for stmt in statements {
+        sqlx::query(stmt).execute(pool).await?;
+    }
+    Ok(())
 }
 
 /// Pool `SQLite` en memoria con todas las migraciones **menos** la que crea
@@ -760,8 +785,7 @@ async fn test_migration_backfills_existing_rules() {
     .await
     .expect("insertar la regla legacy sin campos");
 
-    sqlx::raw_sql(&conditions_sql)
-        .execute(&pool)
+    execute_multi_statement(&pool, &conditions_sql)
         .await
         .expect("aplicar la migración de `rule_conditions`");
 
@@ -1829,17 +1853,14 @@ async fn test_migration_backfills_is_tor_rules_into_conditions() {
     let tor_path_id = insert_legacy_rule(&pool, "it-legacy-tor-path", 1, Some("^/admin$")).await;
 
     // La migración de F2b-1 crea el esquema y rellena los 14 campos.
-    sqlx::raw_sql(&create_sql)
-        .execute(&pool)
+    execute_multi_statement(&pool, &create_sql)
         .await
         .expect("aplicar la creación de `rule_conditions`");
     // El backfill de `is_tor` (F2b-3), dos veces: la segunda debe ser idempotente.
-    sqlx::raw_sql(&is_tor_sql)
-        .execute(&pool)
+    execute_multi_statement(&pool, &is_tor_sql)
         .await
         .expect("aplicar el backfill de `is_tor`");
-    sqlx::raw_sql(&is_tor_sql)
-        .execute(&pool)
+    execute_multi_statement(&pool, &is_tor_sql)
         .await
         .expect("reaplicar el backfill de `is_tor` (idempotencia)");
 
@@ -2043,6 +2064,73 @@ async fn test_http_create_rejects_rx_on_is_tor() {
         .await
         .expect("contar reglas");
     assert_eq!(count, 0, "la regla rechazada NO debe almacenarse");
+}
+
+/// Hallazgo BAJO-1: `@ipMatchF` sobre la colección booleana `is_tor` se rechaza
+/// con 400 al escribir, y al leer una fila así ya persistida se descarte la
+/// condición con diagnóstico.
+#[tokio::test]
+async fn test_http_create_rejects_ipmatchf_on_is_tor() {
+    let pool = create_migrated_pool().await;
+    let state = build_app_state(pool.clone());
+
+    // Escritorio: `@ipMatchF` sobre `is_tor` debe rechazarse con 400.
+    let payload = json!({
+        "name": "it-http-ipmatchf-on-is-tor",
+        "conditions": [{
+            "collection": "is_tor",
+            "key": null,
+            "transformations": "",
+            "operator": "@ipMatchF",
+            "pattern": "blocked_ips",
+        }],
+    });
+
+    let (status, response) = call_rules_api(&state, Method::POST, "/", Some(payload)).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "`@ipMatchF` sobre `is_tor` debe rechazarse con 400; respuesta: {response}"
+    );
+
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM rules WHERE name = ?")
+        .bind("it-http-ipmatchf-on-is-tor")
+        .fetch_one(&pool)
+        .await
+        .expect("contar reglas");
+    assert_eq!(count, 0, "la regla rechazada NO debe almacenarse");
+
+    // Lectura: una fila incoherente (`@ipMatchF` sobre `is_tor`) persistida por SQL
+    // crudo se descarte al leer, sin fallar la request.
+    let rule_id = insert_legacy_rule(&pool, "it-ipmatchf-read-discard", 0, None).await;
+    insert_raw_condition(
+        &pool,
+        rule_id,
+        0,
+        "is_tor",
+        "",
+        "@ipMatchF",
+        "blocked_ips",
+    )
+    .await;
+    // Fila de control válida.
+    insert_raw_condition(&pool, rule_id, 1, "query", "", "@rx", "union").await;
+
+    let cache = CacheRule::read_all_active(&pool, &IpListStore::empty())
+        .await
+        .expect("leer las reglas activas");
+    let cached = cache
+        .iter()
+        .find(|cache_rule| cache_rule.rule.id == rule_id)
+        .expect("la regla debe seguir cargando pese a la fila irresoluble");
+
+    assert_eq!(
+        observable(&cached.conditions),
+        vec![("query".to_string(), "union".to_string())],
+        "solo la fila de control debe sobrevivir; la fila `@ipMatchF`/`is_tor` debe \
+         descartarse; obtenidas: {:?}",
+        cached.conditions
+    );
 }
 
 // ---------------------------------------------------------------------------
