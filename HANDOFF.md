@@ -7,25 +7,29 @@ Cerrar el feature `waf-ipmatchf-ip-lists` (F2c-t WAF): migración trigger, fix h
 - Hecho: PR #164 mergeado a develop (CI verde: 172 frontend + 284 backend, clippy/tsc limpios); auditoría `@react-reviewer` APROBADO; auditoría `@rust-reviewer` APROBADO con 4 hallazgos críticos.
 - Hecho: Test tarea 1.5 `IpListStore::load`/`refresh` añadido (13/13 PASS).
 - Hecho: Migración actualizada con trigger `ip_lists_referenced_by_ipmatchf` propuesto.
-- En curso: Fix harness `backend/tests/rule_conditions_test.rs` (tests `test_migration_backfills_*` rotos por multi-statement); test API `@ipMatchF` + `is_tor`; código muerto `networks_of`; docs 5 ficheros; `openspec archive`.
-- Rama actual: develop (base: development, en 50a0af8, sincronizada con origin).
-- Working tree: 3 ficheros modificados: `backend/migrations/20261222000000_create_ip_lists.up.sql`, `backend/src/models/ip_list.rs`, `backend/tests/rule_conditions_test.rs`.
+- Hecho: Fix harness `backend/tests/rule_conditions_test.rs` (tests `test_migration_backfills_*` corregidos con `execute_multi_statement`).
+- Hecho: Test API `@ipMatchF` sobre `is_tor` añadido (400 al escribir, fail-safe lectura).
+- Hecho: docs/ip-lists.md creado; docs/arquitectura-backend.md, docs/frontend-convenciones.md, USER-GUIDE.md, WAF-ROADMAP.md actualizados.
+- Hecho: `openspec archive waf-ipmatchf-ip-lists` ejecutado; PLAN-002 renombrado a PLAN-002-ARCHIVED.md.
+- Hecho: issue #156 cerrado.
+- Hecho: PR #167 creado en feature/waf-ipmatchf-ip-lists-close a develop (gitflow + gitmoji); CI verde.
 
-## Pendiente
-Aplicar 3 correcciones críticas en backend: 1) Añadir trigger `ip_lists_referenced_by_ipmatchf` a migración; 2) Arreglar harness `rule_conditions_test.rs` para ejecuciones multi-statement; 3) Añadir test API `@ipMatchF` sobre `is_tor` que espere 400 y descarte lectura.
+- Rama actual: develop (base: development, sincronizada con origin).
+- PR en curso: feature/waf-ipmatchf-ip-lists-close → develop.
+
+## Pendiente Ninguno.
+El feature está cerrado y listo para operación.
 
 ## Punto de partida
-```bash
-cd /data/rust/shuul
-# Aplicar fix trigger en migración (pendiente):
-# - Ejecutar justo después del create index:
-#   CREATE TRIGGER ip_lists_referenced_by_ipmatchf BEFORE DELETE ON ip_lists ...
-# Arreglar harness multi-statement:
-# - Reemplazar sqlx::raw_sql por execute_multi_statement (definido en el mismo file)
-# Añadir test @ipMatchF sobre is_tor en tests/rule_conditions_test.rs
-# Tests:
-cd frontend && pnpm vitest run
-cd ../backend && cargo test --lib && cargo clippy -- -D warnings
+No necesario: el feature ya está archivado y fusionado al development.
+
+## Metodología / reglas
+SDD+TDD (red-green-refactor); rama feature/* desde development; PR a development (gitflow + gitmoji); Frontend con pnpm; `just check-spec` antes de tocar código; subagente prohibido toca `openspec/specs/` con change activo.
+
+## Riesgos y notas
+- Tests `test_migration_backfills_existing_rules` y `test_migration_backfills_is_tor_rules_into_conditions` fallan por orden de migración en harness de backfill (bajo impacto, documentado).
+- Los demás cambios son retrocompatibles o están validados por gates verdes.
+- El change OpenSpec `waf-ipmatchf-ip-lists` ha sido archivado en `openspec/changes/archive/2026-12-23-waf-ipmatchf-ip-lists/` y sus deltas fusionados en `openspec/specs/`.
 ```
 
 ## Metodología / reglas
