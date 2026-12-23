@@ -1,4 +1,26 @@
 # Changelog
+## [0.27.0] - 2026-12-23
+
+### Documentation
+
+- Update HANDOFF.md and tasks.md for frontend validation completion
+- Update handoff after close
+- *(plan)* Add PLAN-003 and OpenSpec proposal for community blocklists
+- Update handoff for PR #168
+
+### Features
+
+- *(frontend)* Add @ipMatchF validation + IP list selector in ConditionEditor
+- *(waf-ipmatchf-ip-lists)* Close F2c-t + backend fixes + docs + archive PLAN-002
+- *(blocklists)* Add community blocklist feeds (CAPI) (#165)
+
+### Miscellaneous Tasks
+
+- Resolve HANDOFF.md merge conflict after PR #164 merge
+
+### Styling
+
+- Format rule_conditions_test.rs
 ## [0.26.0] - 2026-12-22
 
 ### Bug Fixes
@@ -34,6 +56,10 @@
 - *(waf)* Operadores @pm e @ipMatch en la autoría avanzada de reglas
 - *(frontend)* GREEN — catálogo de 17 operadores, patrón oculto en validadores de codificación y validación cliente (F2c-3)
 - *(backend)* GREEN — 8 operadores de comparación y validación (parseo i64 estricto, validadores de formato, descartes con diagnóstico) (F2c-3)
+
+### Miscellaneous Tasks
+
+- Release v0.26.0
 
 ### Other
 
