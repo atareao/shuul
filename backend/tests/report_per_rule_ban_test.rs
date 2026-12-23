@@ -209,6 +209,7 @@ async fn build_app_state(pool: SqlitePool, pre_banned_rule: Option<i32>) -> (Arc
         tor_service: TorService::new(),
         settings: Mutex::new(Settings::default()),
         ip_list_store: IpListStore::empty(),
+        blocklist: Default::default(),
         oidc_metadata: tokio::sync::RwLock::new(None),
         jwt_validator: tokio::sync::RwLock::new(None),
         oidc_states: tokio::sync::Mutex::new(HashMap::new()),

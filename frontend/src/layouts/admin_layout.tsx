@@ -17,6 +17,7 @@ import {
   MenuUnfoldOutlined,
   MoonOutlined,
   SunOutlined,
+  BlockOutlined,
 } from "@ant-design/icons";
 
 import AuthContext from "@/components/auth_context";
@@ -58,6 +59,7 @@ const navigations: { [key: string]: string } = {
   6: "/admin/charts",
   7: "/admin/logs",
   8: "/admin/settings",
+  9: "/admin/blocklists",
 };
 
 const items: MenuItem[] = [
@@ -67,6 +69,7 @@ const items: MenuItem[] = [
   getItem("Bans", "4", <StopOutlined />),
   getItem("Templates", "5", <AppstoreOutlined />),
   getItem("Charts", "6", <PieChartOutlined />),
+  getItem("Blocklists", "9", <BlockOutlined />),
   getItem("Logs", "7", <EyeOutlined />),
   getItem("Settings", "8", <SettingOutlined />),
 ];

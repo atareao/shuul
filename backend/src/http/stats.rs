@@ -30,6 +30,7 @@ pub fn stats_router() -> Router<Arc<AppState>> {
             "/evolution_by_method",
             routing::get(read_evolution_by_method),
         )
+        .route("/blocklist", routing::get(read_blocklist))
 }
 
 #[cfg(test)]
@@ -196,6 +197,7 @@ mod tests {
             settings: Mutex::new(settings),
             pending_bans: Mutex::new(Vec::new()),
             ip_list_store: IpListStore::empty(),
+            blocklist: Default::default(),
             oidc_metadata: tokio::sync::RwLock::new(None),
             jwt_validator: tokio::sync::RwLock::new(None),
             oidc_states: tokio::sync::Mutex::new(HashMap::new()),
@@ -258,6 +260,46 @@ mod tests {
             "Second top rule should be 'Path Scanner' (name), not '2' (id)"
         );
     }
+}
+
+/// Devuelve las métricas de blocklist para el dashboard.
+///
+/// El payload lleva los totales por modo —`enforce` (denegaciones) y `log_only`
+/// (registros)— y el *top* de fuentes con su nombre ya resuelto: los contadores
+/// guardan `source_id`, y el nombre se pide a la instantánea, con `#id` como
+/// último recurso para una fuente borrada.
+///
+/// # Errors
+///
+/// No devuelve error: todo sale del colector en memoria.
+pub async fn read_blocklist(
+    State(app_state): State<Arc<AppState>>,
+) -> Result<impl IntoResponse, AppError> {
+    let top_sources: Vec<serde_json::Value> = app_state
+        .stats
+        .get_blocklist_top_sources()
+        .into_iter()
+        .map(|(source_id, count)| {
+            let name = app_state
+                .blocklist
+                .store
+                .source_name(source_id)
+                .unwrap_or_else(|| format!("#{source_id}"));
+            serde_json::json!({"id": source_id, "name": name, "count": count})
+        })
+        .collect();
+
+    let payload = serde_json::json!({
+        "hits_enforce_total": app_state.stats.get_blocklist_hits_enforce(),
+        "hits_log_only_total": app_state.stats.get_blocklist_hits_log_only(),
+        "top_sources": top_sources,
+    });
+    debug!("Blocklist stats: {:?}", payload);
+    Ok(ApiResponse::new(
+        StatusCode::OK,
+        "Blocklist stats",
+        Data::Some(payload),
+    ))
 }
 
 #[derive(Debug, Deserialize)]

@@ -7,6 +7,9 @@
 //! compartido de la aplicación ([`AppState`]).
 
 mod ban_manager;
+pub mod blocklist_entry;
+pub mod blocklist_source;
+pub mod blocklist_store;
 pub mod condition;
 mod data;
 pub mod error;
@@ -28,6 +31,9 @@ pub mod transformation;
 mod user;
 
 pub use ban_manager::BanManager;
+pub use blocklist_entry::BlocklistEntry;
+pub use blocklist_source::{BlocklistSource, NewBlocklistSource, UpdateBlocklistSource};
+pub use blocklist_store::BlocklistStore;
 pub use data::Data;
 pub use error::AppError as Error;
 pub use ip_list::{IpList, IpListStore, NewIpList, UpdateIpList};
@@ -59,6 +65,34 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Instant;
 
+/// El subsistema de blocklists comunitarias dentro del estado de la aplicación.
+///
+/// Agrupa las tres piezas que comparten ciclo de vida —la instantánea en memoria
+/// que consulta el WAF, su configuración de entorno y el lock que serializa los
+/// refrescos— para que [`AppState`] gane un campo, no tres.
+pub struct BlocklistRuntime {
+    /// La instantánea `source_id → redes` que resuelve el matcheo del WAF.
+    pub store: BlocklistStore,
+    /// Configuración de entorno del subsistema (tick, timeout, límites).
+    pub config: crate::blocklist_fetch::BlocklistConfig,
+    /// Serializa los refrescos: el scheduler y un refresco manual sobre la misma
+    /// fuente no se pisan. Es un `tokio::sync::Mutex` porque su guard **sí** cruza
+    /// `.await` —dentro de la propia tarea de refresco—, a diferencia de los
+    /// `std::sync::Mutex` del resto del estado, cuyos guards se sueltan antes de
+    /// cualquier suspensión.
+    pub refresh_lock: tokio::sync::Mutex<()>,
+}
+
+impl Default for BlocklistRuntime {
+    fn default() -> Self {
+        Self {
+            store: BlocklistStore::empty(),
+            config: crate::blocklist_fetch::BlocklistConfig::default(),
+            refresh_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+}
+
 pub struct AppState {
     pub pool: SqlitePool,
     pub secret: String,
@@ -77,6 +111,9 @@ pub struct AppState {
     /// arranque y se refresca tras cada mutación de listas, seguida de
     /// [`AppState::reload_rules`].
     pub ip_list_store: IpListStore,
+    /// El subsistema de blocklists comunitarias: instantánea en memoria,
+    /// configuración y serialización de refrescos.
+    pub blocklist: BlocklistRuntime,
     // SSO / OIDC fields
     pub oidc_metadata: tokio::sync::RwLock<Option<OidcMetadata>>,
     pub jwt_validator: tokio::sync::RwLock<Option<JwtValidator>>,
