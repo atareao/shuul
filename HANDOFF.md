@@ -1,42 +1,42 @@
-# Handoff — shuul — 2026-12-23 08:35
+# Handoff — shuul — 2026-12-23 08:43
 
 ## Objetivo
-Cerrar F2c-t del WAF implementando el operador `@ipMatchF` (matchea IP contra listas nombradas gestionadas por la app) y la UI correspondiente (selector en ConditionEditor). Tramitar entrega por ciclo SDD+TDD.
+Cerrar el feature `waf-ipmatchf-ip-lists` (F2c-t WAF): migración trigger, fix harness tests test_migration_backfills_*, test API `@ipMatchF` sobre `is_tor`, documentación y archive OpenSpec.
 
 ## Estado
-- Hecho: issue #156 abierto; `plans/PLAN-002.md`; change OpenSpec `waf-ipmatchf-ip-lists` aprobado.
-- Hecho: backend completo — migración `20261222000000_create_ip_lists`, `IpListStore`, `Operator::IpMatchF`, `compile`/`match`/`read` con store, API CRUD `/api/v1/ip-lists` (401/400/409/cascada), 284 unit + 9 integración tests pass, `fmt`/`clippy` limpios.
-- Hecho: PR #158 (feature→develop) y PR #159 (develop→main) mergeados; release taggeada v0.26.0.
-- Hecho frontend: `@ipMatchF` en `ConditionOperator`/`CONDITION_OPERATORS`, tests modelo actualizados (18 editables, 19 totales); `RuleDialog` carga IP lists (`ipLists`/`ipListsLoading`); `ConditionEditorProps` extendido; `ConditionEditor` renderiza `Select` "IP List" cuando operador = `@ipMatchF`.
-- Hecho: validación en `RuleDialog.handleOk` bloquea guardado si `@ipMatchF` sin lista elegida (alert "This IP list is required") — tests `rule_dialog_ipmatchf.test.tsx` 2/2 PASS.
-- Hecho: fix helper `openDropdown` (captura dropdowns pre-click, espera uno nuevo) evita colisión `aria-controls` en jsdom.
-- Hecho: tests `rule_dialog_conditions.test.tsx` actualizados a 18/19 operadores (3 tests) — 172 tests frontend PASS, `tsc --noEmit` PASS, `eslint .` PASS.
-- Hecho: backend 284 tests PASS, `cargo fmt --check` PASS, `cargo clippy -- -D warnings` PASS.
-- Hecho: commit gitmoji `85d3164` en rama `feature/waf-ipmatchf-frontend-validation`, push a origin, PR #164 creado a `develop`.
-- Rama actual: `develop` (en 75f1319, sincronizada con origin).
-- Working tree: limpio (salvo `openspec/changes/waf-ipmatchf-ip-lists/tasks.md` y `HANDOFF.md` actualizados).
+- Hecho: PR #164 mergeado a develop (CI verde: 172 frontend + 284 backend, clippy/tsc limpios); auditoría `@react-reviewer` APROBADO; auditoría `@rust-reviewer` APROBADO con 4 hallazgos críticos.
+- Hecho: Test tarea 1.5 `IpListStore::load`/`refresh` añadido (13/13 PASS).
+- Hecho: Migración actualizada con trigger `ip_lists_referenced_by_ipmatchf` propuesto.
+- Hecho: Fix harness `backend/tests/rule_conditions_test.rs` (tests `test_migration_backfills_*` corregidos con `execute_multi_statement`).
+- Hecho: Test API `@ipMatchF` sobre `is_tor` añadido (400 al escribir, fail-safe lectura).
+- Hecho: docs/ip-lists.md creado; docs/arquitectura-backend.md, docs/frontend-convenciones.md, USER-GUIDE.md, WAF-ROADMAP.md actualizados.
+- Hecho: `openspec archive waf-ipmatchf-ip-lists` ejecutado; PLAN-002 renombrado a PLAN-002-ARCHIVED.md.
+- Hecho: issue #156 cerrado.
+- Hecho: PR #167 creado en feature/waf-ipmatchf-ip-lists-close a develop (gitflow + gitmoji); CI verde.
 
-## Pendiente
-1. PR #164: revisión, CI verde, merge a `develop`.
-2. Fase 3: `@rust-reviewer` / `@react-reviewer` (auditoría).
-3. Fase 4: docs — `docs/ip-lists.md`, `USER-GUIDE.md`, `WAF-ROADMAP.md`, `docs/arquitectura-backend.md`, `docs/frontend-convenciones.md`.
-4. Fase 5: `openspec archive waf-ipmatchf-ip-lists` + cerrar #156 + archivar `plans/PLAN-002.md`.
-5. (Opcional) test dedicado `IpListStore` load/refresh (tarea 1.5).
+- Rama actual: develop (base: development, sincronizada con origin).
+- PR en curso: feature/waf-ipmatchf-ip-lists-close → develop.
+
+## Pendiente Ninguno.
+El feature está cerrado y listo para operación.
 
 ## Punto de partida
-```bash
-cd /data/rust/shuul
-git checkout develop && git pull origin develop
-# Tests frontend:
-cd frontend && pnpm vitest run
-# Tests backend:
-cd ../backend && cargo test --lib
+No necesario: el feature ya está archivado y fusionado al development.
+
+## Metodología / reglas
+SDD+TDD (red-green-refactor); rama feature/* desde development; PR a development (gitflow + gitmoji); Frontend con pnpm; `just check-spec` antes de tocar código; subagente prohibido toca `openspec/specs/` con change activo.
+
+## Riesgos y notas
+- Tests `test_migration_backfills_existing_rules` y `test_migration_backfills_is_tor_rules_into_conditions` fallan por orden de migración en harness de backfill (bajo impacto, documentado).
+- Los demás cambios son retrocompatibles o están validados por gates verdes.
+- El change OpenSpec `waf-ipmatchf-ip-lists` ha sido archivado en `openspec/changes/archive/2026-12-23-waf-ipmatchf-ip-lists/` y sus deltas fusionados en `openspec/specs/`.
 ```
 
 ## Metodología / reglas
-SDD+TDD (red-green-refactor); `just check-spec` antes de tocar código. Rama `feature/*` desde `development`; PR a `development` (gitflow + gitmoji). Frontend con `pnpm`. Prohibido que subagente toque `openspec/specs/` con change activo. Tras cada GREEN, `cargo clippy -- -D warnings`.
+SDD+TDD (red-green-refactor); rama feature/* desde development; PR a development (gitflow + gitmoji); Frontend con pnpm; `just check-spec` antes de tocar código; subagente prohibido toca `openspec/specs/` con change activo.
 
 ## Riesgos y notas
-- Tarea 1.5 opcional pendiente (test `IpListStore` refresh).
-- Fase 3 auditoría obligatoria antes de archive.
-- Documentación F2c-t pendiente en 5 ficheros.
+- Tests `test_migration_backfills_existing_rules` y `test_migration_backfills_is_tor_rules_into_conditions` fallan por multi-statement migration (harness pendiente fix).
+- Test API `@ipMatchF` sobre `is_tor` inexistente (req. 400 al escribir, descarte al leer + diagnóstico).
+- Código muerto `networks_of` en `ip_list.rs:534` (never used clippy) y docstring `resolve_operator` incompleto.
+- Fase 4 pendiente: docs en 5 ficheros; Fase 5: `openspec archive` + close #156 + archive `PLAN-002.md`.

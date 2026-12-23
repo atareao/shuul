@@ -355,7 +355,7 @@ La pipeline de la condición SHALL ser, por contrato, **vacía**: un booleano no
 
 ### Requirement: El matcheo evalúa los operadores de cadena
 
-El conjunto de operadores del matcheo SHALL ser: `@rx` (regex), `@truthy` (booleano, solo para la colección `is_tor`), `@contains`, `@streq`, `@beginsWith`, `@endsWith`, `@within`, `@unconditionalMatch`, `@pm` (patrones múltiples con Aho-Corasick, insensible a mayúsculas), `@ipMatch` (direcciones y rangos CIDR), los cinco comparadores numéricos (`@gt`, `@ge`, `@lt`, `@le`, `@eq`) y los tres validadores de formato (`@validateByteRange`, `@validateUrlEncoding`, `@validateUtf8Encoding`). Cada condición SHALL declarar **exactamente un** operador, y el operador SHALL llevar consigo el patrón con el que compara: el matcheo NO SHALL recibir el patrón por otro camino.
+El conjunto de operadores del matcheo SHALL ser: `@rx` (regex), `@truthy` (booleano, solo para la colección `is_tor`), `@contains`, `@streq`, `@beginsWith`, `@endsWith`, `@within`, `@unconditionalMatch`, `@pm` (patrones múltiples con Aho-Corasick, insensible a mayúsculas), `@ipMatch` (direcciones y rangos CIDR), `@ipMatchF` (redes desde una lista nombrada gestionada por la app), los cinco comparadores numéricos (`@gt`, `@ge`, `@lt`, `@le`, `@eq`) y los tres validadores de formato (`@validateByteRange`, `@validateUrlEncoding`, `@validateUtf8Encoding`). Cada condición SHALL declarar **exactamente un** operador, y el operador SHALL llevar consigo el patrón con el que compara: el matcheo NO SHALL recibir el patrón por otro camino.
 
 La decisión de un operador de cadena SHALL tomarse sobre el valor **ya transformado** por la pipeline de la condición —nunca sobre el patrón, que se usa tal como se compiló—, y SHALL tener esta semántica, idéntica a la de Coraza:
 
@@ -477,12 +477,13 @@ La **negación** de una condición (`negate`) NO SHALL aplicarse en esta sub-ent
 
 ### Requirement: El matcheo evalúa los operadores de patrones múltiples y de red
 
-El vocabulario del matcheo SHALL incluir, además de los operadores de cadena, `@pm` (patrones múltiples con el algoritmo de Aho-Corasick) y `@ipMatch` (direcciones y rangos CIDR). Cada condición SHALL declarar **exactamente un** operador, y el operador SHALL llevar consigo el patrón con el que compara: el matcheo NO SHALL recibir el patrón por otro camino.
+El vocabulario del matcheo SHALL incluir, además de los operadores de cadena, `@pm` (patrones múltiples con el algoritmo de Aho-Corasick), `@ipMatch` (direcciones y rangos CIDR) y `@ipMatchF` (redes desde una lista nombrada gestionada por la app). Cada condición SHALL declarar **exactamente un** operador, y el operador SHALL llevar consigo el patrón con el que compara: el matcheo NO SHALL recibir el patrón por otro camino.
 
 La decisión de los dos operadores SHALL tomarse sobre el valor **ya transformado** por la pipeline de la condición —nunca sobre el patrón, que se usa tal como se compiló— y SHALL tener esta semántica, idéntica a la de Coraza:
 
 - `@pm` SHALL casar cuando el valor **contenga alguno** de los patrones del patrón, que es una **lista de palabras separadas por espacios**. La comparación SHALL ser **insensible a mayúsculas** (ASCII), que es el contrato del operador en Coraza; el patrón NO SHALL transformarse. Un patrón de `@pm` NO SHALL contener espacios: el espacio es el separador.
 - `@ipMatch` SHALL casar cuando el valor, **resuelto como dirección IP**, esté contenido en **alguna** de las redes del patrón, que es una **lista separada por comas** de direcciones y rangos en notación CIDR. Un elemento sin máscara SHALL equivaler a la máscara completa (`/32` para IPv4 y `/128` para IPv6), como en Coraza. Una red IPv4 NO SHALL contener una dirección IPv6, ni al revés.
+- `@ipMatchF` SHALL casar con la **misma** semántica que `@ipMatch`, salvo que su patrón es el **nombre** de una lista de IPs gestionada por la app: las redes SHALL tomarse de la instantánea de esa lista, no del patrón. Una lista ausente en la instantánea NO SHALL casar y SHALL emitir el `debug!` que la nombra.
 
 El autómata de `@pm` SHALL construirse **una sola vez**, al compilar la condición —la validación de la escritura o la carga de la caché—, y NO SHALL reconstruirse por petición.
 
@@ -597,6 +598,32 @@ La **negación** de una condición (`negate`) NO SHALL aplicarse en esta sub-ent
 - **THEN** sus condiciones SHALL llevar los operadores `@rx` y `@truthy`, como antes de esta sub-entrega
 - **AND** NO SHALL generarse ninguna condición con `@pm` ni con `@ipMatch`
 - **AND** su resultado de matcheo y su evidencia SHALL ser idénticos a los de F2c-1
+
+#### Scenario: `@ipMatchF` casa una dirección de la lista nombrada
+
+- **GIVEN** una regla con una condición de la colección `ip_address`, operador `@ipMatchF` y patrón `blocklist`, y una lista `blocklist` con `10.0.0.0/8`
+- **WHEN** la petición trae la dirección `10.10.50.7`
+- **THEN** la condición SHALL casar
+
+#### Scenario: `@ipMatchF` no casa una dirección ajena ni un valor no-IP
+
+- **GIVEN** la misma regla
+- **WHEN** la petición trae la dirección `203.0.113.7`, o el valor `192.168.999.999`
+- **THEN** la condición NO SHALL casar
+- **AND** con el valor no-IP SHALL emitirse el `debug!` que nombra la colección y el valor descartado
+
+#### Scenario: `@ipMatchF` con una lista ausente no casa y deja diagnóstico
+
+- **GIVEN** una regla con `@ipMatchF` sobre una lista `blocklist` que ya no está en la instantánea
+- **WHEN** la condición se evalúa
+- **THEN** la condición NO SHALL casar
+- **AND** SHALL emitirse el `debug!` que nombra la lista ausente
+
+#### Scenario: `@ipMatchF` sobre `is_tor` es incoherente
+
+- **GIVEN** una condición de la colección `is_tor` con operador `@ipMatchF` —combinación que la autoría rechaza (400) y la lectura descarta—
+- **THEN** la condición NO SHALL casar
+- **AND** SHALL emitirse el diagnóstico que nombra la colección y el operador
 
 ### Requirement: El matcheo evalúa los comparadores numéricos
 

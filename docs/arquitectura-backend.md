@@ -279,6 +279,14 @@ backend/migrations/
 | `bans` | Baneos persistentes (IP, rule_id, duración, nivel de escalado) |
 | `settings` | Configuración clave-valor (default_rule_mode, log_retention_days, log_all_requests) |
 | `stats_cache` | Snapshot JSON de estadísticas (persistido cada 30 min) |
+| `ip_lists` | Listas de IPs/CIDR nombradas (reutilizables por `@ipMatchF`) |
+| `ip_list_entries` | Entradas (red CIDR) de cada lista (`ON DELETE CASCADE` desde `ip_lists`) |
+
+### IpListStore y `@ipMatchF` (F2c-t)
+
+`IpListStore` (`backend/src/models/ip_list.rs`) mantiene en memoria una instantánea `RwLock<HashMap<String, Arc<Vec<IpNetwork>>>>` (nombre de lista → redes parseadas). Se carga al arranque y se refresca en cada mutación de lista (create/update/delete/rename); cada mutación dispara `reload_rules()` para que las reglas recompilen sus condiciones `@ipMatchF` contra la instantánea nueva.
+
+`@ipMatchF` es la variante de `Operator` que referencia una lista por nombre (`pattern` = nombre). Resolución: en **escritura** (`ConditionInput::compile`) se valida que la lista exista (400 si no); en **lectura** (`operator_from_row`) se resuelve el nombre contra el store — lista ausente produce un conjunto vacío (fail-safe D-E: la condición no casa y emite `debug!`, pero **no se descarta la fila**). El borrado de una lista referenciada está bloqueado por la API (409) y por el trigger `ip_lists_referenced_by_ipmatchf` en la migración. El renombrado actualiza en cascada `rule_conditions.pattern` y recarga reglas, todo en transacción.
 
 ### AppState — Estado compartido
 
@@ -292,6 +300,7 @@ pub struct AppState {
     pub static_dir: String,
     pub ban_manager: Mutex<BanManager>,
     pub rate_limiter: Mutex<HashMap<i32, RateLimiter>>,
+    pub ip_list_store: IpListStore,
     pub settings: Mutex<Settings>,
     pub oidc_metadata: tokio::sync::RwLock<Option<OidcMetadata>>,
     pub jwt_validator: tokio::sync::RwLock<Option<JwtValidator>>,

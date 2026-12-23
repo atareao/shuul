@@ -152,15 +152,15 @@ El sistema SHALL persistir el **conjunto ordenado de condiciones** de cada regla
 
 `rule_id` SHALL referenciar `rules(id)` con `ON DELETE CASCADE`; el par `(rule_id, position)` SHALL ser único; `position` SHALL fijar el orden de evaluación de las condiciones dentro de la regla.
 
-El vocabulario de colecciones SHALL incluir los 14 campos actuales y la colección booleana `is_tor`. La columna `key` SHALL ser nula para las colecciones que no exigen clave y SHALL llevar el nombre de la cookie, la cabecera o el argumento para las tres colecciones con clave. La columna `operator` SHALL llevar el **nombre canónico** del operador de la condición —`@rx`, `@truthy`, `@contains`, `@streq`, `@beginsWith`, `@endsWith`, `@within`, `@unconditionalMatch`, `@pm`, `@ipMatch`, `@gt`, `@ge`, `@lt`, `@le`, `@eq`, `@validateByteRange`, `@validateUrlEncoding` o `@validateUtf8Encoding`— y la columna `pattern` SHALL llevar su **patrón canónico**: el patrón tal como se compiló para `@rx` y para los operadores de cadena, la lista de elementos recortados unida por coma sin espacios para `@within`, la lista de palabras de `@pm` unida por **un** espacio, la lista de redes de `@ipMatch` en su notación CIDR unida por coma sin espacios, el entero decimal canónico para los cinco comparadores numéricos, la lista de bytes y rangos `min-max` recortada y unida por coma sin espacios para `@validateByteRange`, y la cadena vacía para `@truthy`, `@unconditionalMatch`, `@validateUrlEncoding` y `@validateUtf8Encoding`. `negate` SHALL ser siempre `0`.
+El vocabulario de colecciones SHALL incluir los 14 campos actuales y la colección booleana `is_tor`. La columna `key` SHALL ser nula para las colecciones que no exigen clave y SHALL llevar el nombre de la cookie, la cabecera o el argumento para las tres colecciones con clave. La columna `operator` SHALL llevar el **nombre canónico** del operador de la condición —`@rx`, `@truthy`, `@contains`, `@streq`, `@beginsWith`, `@endsWith`, `@within`, `@unconditionalMatch`, `@pm`, `@ipMatch`, `@ipMatchF`, `@gt`, `@ge`, `@lt`, `@le`, `@eq`, `@validateByteRange`, `@validateUrlEncoding` o `@validateUtf8Encoding`— y la columna `pattern` SHALL llevar su **patrón canónico**: el patrón tal como se compiló para `@rx` y para los operadores de cadena, la lista de elementos recortados unida por coma sin espacios para `@within`, la lista de palabras de `@pm` unida por **un** espacio, la lista de redes de `@ipMatch` en su notación CIDR unida por coma sin espacios, el **nombre de la lista referenciada** para `@ipMatchF`, el entero decimal canónico para los cinco comparadores numéricos, la lista de bytes y rangos `min-max` recortada y unida por coma sin espacios para `@validateByteRange`, y la cadena vacía para `@truthy`, `@unconditionalMatch`, `@validateUrlEncoding` y `@validateUtf8Encoding`. `negate` SHALL ser siempre `0`.
 
 El round-trip de una condición SHALL ser **estable**: persistir lo leído y volver a leerlo SHALL dar el mismo operador y el mismo patrón, aunque la forma canónica no sea byte a byte la que se escribió —`@within` canoniza `GET, POST` y `GET ,POST` a `GET,POST`; `@pm` canoniza `curl  wget` a `curl wget`; `@ipMatch` canoniza `192.168.1.100` a `192.168.1.100/32`; `@gt` canoniza ` 100 ` a `100`; y `@validateByteRange` canoniza `10, 13, 32-126` a `10,13,32-126`—.
 
-El sistema SHALL persistir **una** condición por cada campo de los 14 que la regla restrinja con un patrón **no vacío y compilable**, más **una** condición para la colección `is_tor` cuando la columna `is_tor` de la regla sea verdadera, con `collection = is_tor`, `operator = @truthy`, `pattern` vacío, `key` nulo y `negate` 0. Un campo ausente, en blanco o cuyo patrón no compile NO SHALL generar fila —su ausencia equivale al brazo neutral del matcheo—, y una columna `is_tor` falsa o nula NO SHALL generar fila. La proyección desde la representación simple SHALL seguir produciendo **solo** los operadores `@rx` y `@truthy`: los operadores de cadena, `@pm`, `@ipMatch`, los cinco comparadores numéricos y los tres validadores NO SHALL ser alcanzables desde los 14 campos ni desde la columna `is_tor`.
+El sistema SHALL persistir **una** condición por cada campo de los 14 que la regla restrinja con un patrón **no vacío y compilable**, más **una** condición para la colección `is_tor` cuando la columna `is_tor` de la regla sea verdadera, con `collection = is_tor`, `operator = @truthy`, `pattern` vacío, `key` nulo y `negate` 0. Un campo ausente, en blanco o cuyo patrón no compile NO SHALL generar fila —su ausencia equivale al brazo neutral del matcheo—, y una columna `is_tor` falsa o nula NO SHALL generar fila. La proyección desde la representación simple SHALL seguir produciendo **solo** los operadores `@rx` y `@truthy`: los operadores de cadena, `@pm`, `@ipMatch`, `@ipMatchF`, los cinco comparadores numéricos y los tres validadores NO SHALL ser alcanzables desde los 14 campos ni desde la columna `is_tor`.
 
 Escribir una regla SHALL escribir las 14 columnas y la columna `is_tor` **y** proyectarlas a `rule_conditions`, de modo que ambas representaciones describan la misma regla.
 
-Al leer, el sistema SHALL reconstruir el operador desde el nombre y el patrón persistidos y SHALL **descartar con un diagnóstico que la nombre** una fila irresoluble: operador desconocido, patrón que no compile, patrón vacío en un operador que lo exige, patrón no vacío en `@unconditionalMatch`, un patrón de `@pm` que no deje **ningún** elemento, un elemento de `@ipMatch` que no sea una dirección ni un rango CIDR resoluble, `@truthy` fuera de `is_tor`, `is_tor` con un operador distinto de `@truthy`, un patrón de comparador que no sea un entero resoluble, un token de `@validateByteRange` mal formado o fuera de 0-255, patrón no vacío en `@validateUrlEncoding` o `@validateUtf8Encoding`, u operador de cadena, `@pm`, `@ipMatch`, comparador o validador sobre `is_tor`. Descartar en vez de aplicar mal SHALL ser el comportamiento frente al rollback a una imagen anterior, que no conoce los operadores nuevos.
+Al leer, el sistema SHALL reconstruir el operador desde el nombre y el patrón persistidos y SHALL **descartar con un diagnóstico que la nombre** una fila irresoluble: operador desconocido, patrón que no compile, patrón vacío en un operador que lo exige, patrón no vacío en `@unconditionalMatch`, un patrón de `@pm` que no deje **ningún** elemento, un elemento de `@ipMatch` que no sea una dirección ni un rango CIDR resoluble, `@truthy` fuera de `is_tor`, `is_tor` con un operador distinto de `@truthy`, un patrón de comparador que no sea un entero resoluble, un token de `@validateByteRange` mal formado o fuera de 0-255, patrón no vacío en `@validateUrlEncoding` o `@validateUtf8Encoding`, u operador de cadena, `@pm`, `@ipMatch`, `@ipMatchF`, comparador o validador sobre `is_tor`. Descartar en vez de aplicar mal SHALL ser el comportamiento frente al rollback a una imagen anterior, que no conoce los operadores nuevos.
 
 Esta sub-entrega NO SHALL requerir migración: la columna `operator` ya existe, admite texto libre y su valor por defecto es `@rx`.
 
@@ -300,6 +300,13 @@ Esta sub-entrega NO SHALL requerir migración: la columna `operator` ya existe, 
 - **WHEN** se lee la regla
 - **THEN** la fila SHALL descartarse con un diagnóstico que la nombre
 
+#### Scenario: Una fila de `@ipMatchF` cuya lista ya no existe se conserva y no casa
+
+- **GIVEN** una fila de `rule_conditions` con operador `@ipMatchF` y `pattern` `blocklist`, y una instantánea de listas que ya no contiene `blocklist`
+- **WHEN** se carga la regla
+- **THEN** la condición SHALL conservarse con un conjunto de redes **vacío**
+- **AND** NO SHALL casar y SHALL emitir el `debug!` que nombra la lista ausente
+
 ### Requirement: El matcheo se alimenta de las condiciones persistidas
 
 La carga de la caché SHALL construir el conjunto de condiciones de cada regla a partir de las filas de `rule_conditions`, ordenadas por `position`.
@@ -368,9 +375,9 @@ La creación y la edición de una regla SHALL aceptar un campo opcional `conditi
 - Ausente o nulo → **modo simple**: el conjunto de condiciones SHALL proyectarse desde los 14 campos y la columna `is_tor`, como hasta ahora.
 - Presente → **modo avanzado**: el conjunto persistido SHALL ser exactamente la lista dada, en su orden, y los 14 campos y la columna `is_tor` NO SHALL participar del matcheo.
 
-Cada condición de la lista SHALL declarar una colección conocida; la clave SHALL ser obligatoria exactamente cuando la colección la exige y NO SHALL admitirse cuando no la exige; el operador SHALL ser ausente o uno de los **dieciocho** del vocabulario —`@rx`, `@truthy`, `@contains`, `@streq`, `@beginsWith`, `@endsWith`, `@within`, `@unconditionalMatch`, `@pm`, `@ipMatch`, `@gt`, `@ge`, `@lt`, `@le`, `@eq`, `@validateByteRange`, `@validateUrlEncoding` y `@validateUtf8Encoding`—; y las transformaciones SHALL resolverse.
+Cada condición de la lista SHALL declarar una colección conocida; la clave SHALL ser obligatoria exactamente cuando la colección la exige y NO SHALL admitirse cuando no la exige; el operador SHALL ser ausente o uno de los **diecinueve** del vocabulario —`@rx`, `@truthy`, `@contains`, `@streq`, `@beginsWith`, `@endsWith`, `@within`, `@unconditionalMatch`, `@pm`, `@ipMatch`, `@ipMatchF`, `@gt`, `@ge`, `@lt`, `@le`, `@eq`, `@validateByteRange`, `@validateUrlEncoding` y `@validateUtf8Encoding`—; y las transformaciones SHALL resolverse.
 
-El operador SHALL determinar el patrón que se exige: `@rx` y los operadores de cadena SHALL exigir un patrón **no vacío** —que SHALL compilar como expresión regular cuando el operador sea `@rx`, y que SHALL usarse como literal, sin compilar, cuando sea de cadena—, `@pm` SHALL exigir una lista de palabras separadas por espacios con **al menos un** elemento, `@ipMatch` SHALL exigir una lista separada por comas en la que **cada** elemento sea una dirección o un rango CIDR resoluble, `@unconditionalMatch` SHALL exigir un patrón **vacío**, los cinco comparadores numéricos SHALL exigir un patrón que sea un **entero decimal** resoluble —espacios recortados, signo opcional y solo dígitos después—, `@validateByteRange` SHALL exigir una lista separada por comas de bytes o rangos `min-max` con `0 ≤ min ≤ max ≤ 255` y **al menos un** token, `@validateUrlEncoding` y `@validateUtf8Encoding` SHALL exigir un patrón **vacío**, y `@truthy` SHALL ser exclusivo de la colección `is_tor`, con `pattern` vacío, `key` ausente y `transformations` vacías. Un operador de cadena, `@pm`, `@ipMatch`, un comparador o un validador sobre `is_tor` NO SHALL admitirse, y `is_tor` SHALL seguir exigiendo `@truthy`.
+El operador SHALL determinar el patrón que se exige: `@rx` y los operadores de cadena SHALL exigir un patrón **no vacío** —que SHALL compilar como expresión regular cuando el operador sea `@rx`, y que SHALL usarse como literal, sin compilar, cuando sea de cadena—, `@pm` SHALL exigir una lista de palabras separadas por espacios con **al menos un** elemento, `@ipMatch` SHALL exigir una lista separada por comas en la que **cada** elemento sea una dirección o un rango CIDR resoluble, `@ipMatchF` SHALL exigir un patrón **no vacío** que nombre una lista existente, `@unconditionalMatch` SHALL exigir un patrón **vacío**, los cinco comparadores numéricos SHALL exigir un patrón que sea un **entero decimal** resoluble —espacios recortados, signo opcional y solo dígitos después—, `@validateByteRange` SHALL exigir una lista separada por comas de bytes o rangos `min-max` con `0 ≤ min ≤ max ≤ 255` y **al menos un** token, `@validateUrlEncoding` y `@validateUtf8Encoding` SHALL exigir un patrón **vacío**, y `@truthy` SHALL ser exclusivo de la colección `is_tor`, con `pattern` vacío, `key` ausente y `transformations` vacías. Un operador de cadena, `@pm`, `@ipMatch`, `@ipMatchF`, un comparador o un validador sobre `is_tor` NO SHALL admitirse, y `is_tor` SHALL seguir exigiendo `@truthy`.
 
 Una entrada que no cumpla SHALL rechazarse con `400 Bad Request` nombrando el motivo, sin almacenar la regla. `ConditionInput::compile` SHALL seguir siendo el **único** punto de validación de la autoría avanzada, compartido por la creación, la edición y la importación.
 
@@ -552,6 +559,21 @@ Una entrada que no cumpla SHALL rechazarse con `400 Bad Request` nombrando el mo
 - **THEN** la API SHALL responder `400`
 - **AND** la regla NO SHALL almacenarse
 
+#### Scenario: `@ipMatchF` con una lista existente se acepta
+
+- **GIVEN** una petición con una condición de la colección `ip_address`, operador `@ipMatchF` y patrón `blocklist`, y una lista `blocklist` existente
+- **THEN** la condición persistida SHALL quedar con operador `@ipMatchF` y ese nombre de lista
+
+#### Scenario: `@ipMatchF` con una lista inexistente se rechaza (400)
+
+- **GIVEN** una petición con una condición de operador `@ipMatchF` y patrón `ghost`, sin lista `ghost`
+- **THEN** la API SHALL responder `400`
+
+#### Scenario: `@ipMatchF` sobre `is_tor` se rechaza (400)
+
+- **GIVEN** una petición con una condición de la colección `is_tor` y operador `@ipMatchF`
+- **THEN** la API SHALL responder `400`
+
 ### Requirement: La representación de una regla expone sus condiciones
 
 La representación de una regla devuelta por la API (al crear, editar, leer, listar y exportar) SHALL incluir el conjunto de condiciones persistidas, cada una con su colección, su clave, sus transformaciones, su operador y su patrón.
@@ -585,7 +607,7 @@ En **modo avanzado** el diálogo SHALL autorizar una **lista ordenada de condici
 
 Por cada condición, en modo avanzado, el diálogo SHALL ofrecer la colección, la clave —solo cuando la colección la exige—, las transformaciones, el **operador** y el patrón.
 
-El selector de operador SHALL ofrecer un catálogo de **diecisiete** operadores: `@rx` —el valor por defecto de una fila nueva—, `@contains`, `@streq`, `@beginsWith`, `@endsWith`, `@within`, `@unconditionalMatch`, `@pm`, `@ipMatch`, los cinco comparadores `@gt`, `@ge`, `@lt`, `@le` y `@eq`, `@validateByteRange`, `@validateUrlEncoding` y `@validateUtf8Encoding`. El patrón SHALL escribirse en el mismo campo en todos los casos: la expresión regular para `@rx`, la subcadena para `@contains`, `@streq`, `@beginsWith` y `@endsWith`, la **lista separada por comas** para `@within`, la **lista de palabras separadas por espacios** para `@pm`, la **lista de direcciones y rangos separada por comas** para `@ipMatch`, el **entero** para los cinco comparadores y la **lista de bytes y rangos separada por comas** para `@validateByteRange`.
+El selector de operador SHALL ofrecer un catálogo de **dieciocho** operadores: `@rx` —el valor por defecto de una fila nueva—, `@contains`, `@streq`, `@beginsWith`, `@endsWith`, `@within`, `@unconditionalMatch`, `@pm`, `@ipMatch`, `@ipMatchF`, los cinco comparadores `@gt`, `@ge`, `@lt`, `@le` y `@eq`, `@validateByteRange`, `@validateUrlEncoding` y `@validateUtf8Encoding`. El patrón SHALL escribirse en el mismo campo en todos los casos: la expresión regular para `@rx`, la subcadena para `@contains`, `@streq`, `@beginsWith` y `@endsWith`, la **lista separada por comas** para `@within`, la **lista de palabras separadas por espacios** para `@pm`, la **lista de direcciones y rangos separada por comas** para `@ipMatch`, un **selector con los nombres de las listas existentes** para `@ipMatchF`, el **entero** para los cinco comparadores y la **lista de bytes y rangos separada por comas** para `@validateByteRange`.
 
 Para una condición de `is_tor` el diálogo SHALL fijar el operador `@truthy` y SHALL NO ofrecer el selector, ni patrón, ni clave ni transformaciones.
 
@@ -639,7 +661,7 @@ En modo avanzado el diálogo SHALL NO permitir guardar mientras alguna condició
 - **GIVEN** el diálogo en modo avanzado
 - **WHEN** se añade una condición
 - **THEN** su operador SHALL ser `@rx`
-- **AND** el selector SHALL ofrecer `@rx`, `@contains`, `@streq`, `@beginsWith`, `@endsWith`, `@within`, `@unconditionalMatch`, `@pm` y `@ipMatch`
+- **AND** el selector SHALL ofrecer `@rx`, `@contains`, `@streq`, `@beginsWith`, `@endsWith`, `@within`, `@unconditionalMatch`, `@pm`, `@ipMatch` y `@ipMatchF`
 
 #### Scenario: `@unconditionalMatch` oculta el patrón y lo envía vacío
 

@@ -529,6 +529,17 @@ mod tests {
         }
     }
 
+    /// Renderiza las redes que el store guarda para `name` en notación
+    /// canonizada (`dirección/máscara`), que es lo que verá `@ipMatchF`.
+    fn networks_of(store: &IpListStore, name: &str) -> Vec<String> {
+        store
+            .get(name)
+            .expect("la lista debe existir en la instantánea")
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
     /// Canoniza la máscara completa y rechaza lo que no es una red.
     #[test]
     fn canonicalize_entries_adds_full_mask_and_rejects_garbage() {
@@ -732,6 +743,189 @@ mod tests {
         assert!(
             !store.contains("blocklist"),
             "el refresco debe ver la lista borrada"
+        );
+    }
+
+    /// La carga sobre una base de datos sin listas produce un store vacío.
+    #[tokio::test]
+    async fn store_load_from_empty_db_is_empty() {
+        let pool = migrated_pool().await;
+        let store = IpListStore::load(&pool).await.expect("cargar el store");
+        assert!(
+            !store.contains("blocklist"),
+            "una base sin listas no debe exponer ninguna"
+        );
+        assert!(
+            store.get("blocklist").is_none(),
+            "una lista inexistente no debe tener redes"
+        );
+    }
+
+    /// La carga canonicaliza las entradas: IPv4 sin máscara queda en `/32` e
+    /// IPv6 en `/128`, mientras que un rango CIDR se conserva tal cual.
+    #[tokio::test]
+    async fn store_load_canonicalizes_ipv4_and_ipv6_entries() {
+        let pool = migrated_pool().await;
+        IpList::create(
+            &pool,
+            new_list(
+                "blocklist",
+                &[
+                    "192.168.1.100",
+                    "10.0.0.0/8",
+                    "2001:db8::1",
+                    "2001:db8::/32",
+                ],
+            ),
+        )
+        .await
+        .expect("crear la lista");
+
+        let store = IpListStore::load(&pool).await.expect("cargar el store");
+        assert_eq!(
+            networks_of(&store, "blocklist"),
+            vec![
+                "192.168.1.100/32",
+                "10.0.0.0/8",
+                "2001:db8::1/128",
+                "2001:db8::/32",
+            ],
+            "la instantánea debe traer las redes canonizadas"
+        );
+    }
+
+    /// El refresco intercambia la instantánea de golpe: los `Arc` ya repartidos
+    /// conservan el estado anterior y el nuevo se ve completo.
+    #[tokio::test]
+    async fn refresh_swaps_snapshot_atomically() {
+        let pool = migrated_pool().await;
+        let created = IpList::create(&pool, new_list("blocklist", &["10.0.0.0/8"]))
+            .await
+            .expect("crear la lista");
+
+        let store = IpListStore::load(&pool).await.expect("cargar el store");
+        let before = store.get("blocklist").expect("redes antes");
+
+        IpList::update(
+            &pool,
+            UpdateIpList {
+                id: created.id,
+                name: None,
+                description: None,
+                entries: Some(vec![
+                    "203.0.113.0/24".to_string(),
+                    "198.51.100.7".to_string(),
+                ]),
+            },
+        )
+        .await
+        .expect("editar las entradas");
+
+        store.refresh(&pool).await.expect("refrescar el store");
+        let after = store.get("blocklist").expect("redes después");
+
+        assert_eq!(
+            after.len(),
+            2,
+            "el refresco debe ver el conjunto nuevo completo, nunca a medias"
+        );
+        assert_eq!(
+            before.len(),
+            1,
+            "la instantánea anterior no debe mutarse in situ"
+        );
+        assert!(
+            !Arc::ptr_eq(&before, &after),
+            "el refresco debe intercambiar el `Arc`, no mutarlo"
+        );
+    }
+
+    /// El refresco ve las listas borradas en base de datos.
+    #[tokio::test]
+    async fn refresh_reflects_db_deletion() {
+        let pool = migrated_pool().await;
+        let created = IpList::create(&pool, new_list("blocklist", &["10.0.0.0/8"]))
+            .await
+            .expect("crear la lista");
+        let store = IpListStore::load(&pool).await.expect("cargar el store");
+        assert!(store.contains("blocklist"), "la lista debe estar cargada");
+
+        IpList::delete(&pool, created.id)
+            .await
+            .expect("borrar la lista");
+        store.refresh(&pool).await.expect("refrescar el store");
+
+        assert!(
+            !store.contains("blocklist"),
+            "el refresco debe reflejar el borrado en base de datos"
+        );
+        assert!(
+            store.get("blocklist").is_none(),
+            "no deben quedar redes de una lista borrada"
+        );
+    }
+
+    /// Refrescos concurrentes no corrompen el estado: al final la instantánea
+    /// refleja exactamente lo que hay en la base de datos.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_refreshes_keep_state_consistent() {
+        let pool = migrated_pool().await;
+        IpList::create(&pool, new_list("blocklist", &["10.0.0.0/8"]))
+            .await
+            .expect("crear la lista");
+        let store = Arc::new(IpListStore::load(&pool).await.expect("cargar el store"));
+
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let store = Arc::clone(&store);
+            let pool = pool.clone();
+            handles.push(tokio::spawn(async move { store.refresh(&pool).await }));
+        }
+        for handle in handles {
+            handle
+                .await
+                .expect("unir la tarea de refresco")
+                .expect("refrescar el store");
+        }
+
+        assert_eq!(
+            networks_of(&store, "blocklist"),
+            vec!["10.0.0.0/8"],
+            "tras refrescos concurrentes la instantánea debe ser consistente"
+        );
+    }
+
+    /// Si la lectura de base de datos falla en un refresco, el store conserva la
+    /// instantánea anterior en vez de vaciarse (fail-safe).
+    #[tokio::test]
+    async fn refresh_keeps_previous_snapshot_on_db_error() {
+        let pool = migrated_pool().await;
+        IpList::create(&pool, new_list("blocklist", &["10.0.0.0/8"]))
+            .await
+            .expect("crear la lista");
+        let store = IpListStore::load(&pool).await.expect("cargar el store");
+        let before = store.get("blocklist").expect("redes antes");
+
+        sqlx::query("DROP TABLE ip_list_entries")
+            .execute(&pool)
+            .await
+            .expect("romper el esquema para forzar el error de carga");
+
+        let error = store.refresh(&pool).await.err();
+        assert!(
+            error.is_some(),
+            "un refresco contra un esquema roto debe fallar"
+        );
+        assert!(
+            store.contains("blocklist"),
+            "el store debe conservar la instantánea anterior ante un fallo"
+        );
+        assert!(
+            Arc::ptr_eq(
+                &before,
+                &store.get("blocklist").expect("redes tras el fallo")
+            ),
+            "la instantánea anterior debe quedar intacta"
         );
     }
 }

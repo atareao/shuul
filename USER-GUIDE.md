@@ -421,6 +421,49 @@ Click **Delete** on any ban row. The IP is unbanned immediately.
 
 Expired bans are cleaned up every 60 seconds by a background task. No manual intervention needed.
 
+## Listas de IPs
+
+Lists of IP addresses managed by the app (managed via `@ipMatchF`).
+
+### Creating a List
+
+1. Go to **IP Lists** in the sidebar
+2. Click **Create** (top right)
+3. Fill in the form:
+
+| Field | Description |
+|---|---|
+| **Name** | A descriptive name (e.g., "Block office VPNs") |
+| **Description** | What this list is for |
+| **Active** | Toggle on to enable the list |
+4. Add IP entries, one per line (CIDR or bare IP). Each entry is validated (400 if invalid). |
+5. Save.
+
+### Editing a List
+
+Click the **Edit** button on any list row. The same dialog opens with current values pre-filled.
+
+### Deleting a List
+
+Click the **Delete** button. If the list is referenced by any rule with `@ipMatchF`, the operation is blocked with **409 Conflict**. Otherwise the list is permanently deleted.
+
+### IP Lists in Rules
+
+When authoring a rule in advanced mode, the **Conditions** tab includes a selector of available IP lists. Choose `@ipMatchF` as the operator and pick a list from the dropdown. The rule will match requests whose source IP falls within any network of the selected list.
+
+- **Lista inexistente** → condición con conjunto vacío → no casa + `debug!` (fail-safe, no descarta la fila).
+- **Sobre `is_tor`** → la lista no puede usarse: se rechaza con 400 (igual que `@ipMatch`).
+
+### Applying a Template
+
+1. Find the template you want (e.g., "WordPress - wp-login")
+2. Click **Apply**
+3. Review the pre-filled values in the dialog
+4. Adjust weight, mode, or other fields as needed
+5. Click **Save**
+
+The rule is created and becomes active immediately (if `active` is checked).
+
 ---
 
 ## Templates
