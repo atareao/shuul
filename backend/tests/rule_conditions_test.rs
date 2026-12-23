@@ -135,7 +135,7 @@ async fn execute_multi_statement(pool: &SqlitePool, sql: &str) -> Result<(), sql
         .map(|s| s.trim())
         .filter(|s| !s.is_empty() && !s.starts_with("--"))
         .collect();
-    
+
     for stmt in statements {
         sqlx::query(stmt).execute(pool).await?;
     }
@@ -2103,16 +2103,7 @@ async fn test_http_create_rejects_ipmatchf_on_is_tor() {
     // Lectura: una fila incoherente (`@ipMatchF` sobre `is_tor`) persistida por SQL
     // crudo se descarte al leer, sin fallar la request.
     let rule_id = insert_legacy_rule(&pool, "it-ipmatchf-read-discard", 0, None).await;
-    insert_raw_condition(
-        &pool,
-        rule_id,
-        0,
-        "is_tor",
-        "",
-        "@ipMatchF",
-        "blocked_ips",
-    )
-    .await;
+    insert_raw_condition(&pool, rule_id, 0, "is_tor", "", "@ipMatchF", "blocked_ips").await;
     // Fila de control válida.
     insert_raw_condition(&pool, rule_id, 1, "query", "", "@rx", "union").await;
 
