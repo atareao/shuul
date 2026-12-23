@@ -17,6 +17,9 @@ const DashboardPage = lazy(() => import("@/pages/admin/dashboard_page"));
 const RulesPage = lazy(() => import("@/pages/admin/rules_page"));
 
 const ChartsPage = lazy(() => import("@/pages/admin/charts_page"));
+const BlocklistsPage = lazy(
+  () => import("@/pages/admin/blocklists_page"),
+);
 const LogsPage = lazy(() => import("@/pages/admin/logs_page"));
 const BansPage = lazy(() => import("@/pages/admin/bans_page"));
 const TemplatesPage = lazy(() => import("@/pages/admin/templates_page"));
@@ -77,6 +80,7 @@ export default class App extends React.Component {
                           <Route path="dashboard" element={<DashboardPage />} />
                           <Route path="rules" element={<RulesPage />} />
                           <Route path="charts" element={<ChartsPage />} />
+                          <Route path="blocklists" element={<BlocklistsPage />} />
                           <Route path="logs" element={<LogsPage />} />
                           <Route path="bans" element={<BansPage />} />
                           <Route path="templates" element={<TemplatesPage />} />

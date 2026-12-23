@@ -81,9 +81,14 @@ El `BlocklistStore` SHALL mantener una instantánea en memoria `source_id -> { m
 - **AND** la instantánea en memoria todavía tiene `{10.0.0.0/8}` (última buena) → WAF continúa operando
 
 #### Scenario: Múltiples fuentes, IP en una sola
-- **GIVEN** fuente A (enforce, red `1.2.3.0/24`) y fuente B (log_only, red `1.2.3.45/32`)
-- **WHEN** IP `1.2.3.45` y no hay allow rule
+- **GIVEN** fuente A (enforce, red `10.0.0.0/8`) y fuente B (log_only, red `192.0.2.0/24`)
+- **WHEN** IP `192.0.2.5` y no hay allow rule
 - **THEN** fuente A no mata (IP no en su red), fuente B mata → responder `200` con audit log `blocklist_log_only` de fuente B
+
+#### Scenario: IP matchea enforce y log_only simultáneamente
+- **GIVEN** fuente A (enforce, red `10.0.0.0/8`) y fuente B (log_only, red `192.0.2.0/24`) Y fuente C (log_only, red `10.0.0.0/8`)
+- **WHEN** IP `10.0.0.1` y no hay allow rule
+- **THEN** fuente A (enforce) mata Y fuente C (log_only) también mata → **gana fuente A (enforce)** → responder `403 Forbidden` con audit log `denied` de fuente A (la denegación se aplica aún si una log_only también matchee)
 
 ### Requirement: El pipeline WAF integra blocklist después del matcheo de reglas
 
@@ -106,12 +111,12 @@ Todos los endpoints `/api/v1/blocklist-sources*` SHALL exigir JWT Bearer token. 
 
 ### Requirement: Métricas de blocklist en dashboard
 
-El `StatsCollector` SHALL incluir contadores de blocklist: `blocklist_hits_enforce_total`, `blocklist_hits_log_only_total`, y por source: `blocklist_hits_enforce_<id>`, `blocklist_hits_log_only_<id>`. Exponer en endpoint `/api/v1/stats` (o equivalent) para dashboard UI.
+El `StatsCollector` SHALL incluir contadores de blocklist: `blocklist_hits_enforce_total`, `blocklist_hits_log_only_total`, y por source: `blocklist_hits_enforce_<id>`, `blocklist_hits_log_only_<id>`. Exponer en endpoint `GET /api/v1/stats/blocklist` para dashboard UI.
 
 #### Scenario: Dashboard muestra métricas
 - **GIVEN** hits acumulados de blocklist (enforce + log_only) y top sources
-- **WHEN** `GET /api/v1/stats`
-- **THEN** el payload SHALL incluir `blocklist` con campos `hits_enforce_total`, `hits_log_only_total`, `top_sources` (array id/name/count).
+- **WHEN** `GET /api/v1/stats/blocklist`
+- **THEN** el payload SHALL incluir `hits_enforce_total`, `hits_log_only_total`, `top_sources` (array id/name/count).
 
 ## Non-goals (v1)
 

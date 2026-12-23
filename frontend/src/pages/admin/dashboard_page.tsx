@@ -7,6 +7,7 @@ import { Flex, Typography, Avatar, Card } from "antd";
 import { loadData } from "@/common/utils";
 import { TITLE } from "@/constants";
 import Logo from "@/assets/logo.svg";
+import BlocklistStats from "@/components/blocklist_stats";
 import type Rule from "@/models/rule";
 import type { RuleTemplate, TemplatesResponse } from "@/models/template";
 
@@ -191,6 +192,12 @@ export class InnerPage extends react.Component<Props, State> {
               </>
             }
           />
+        </Card>
+        <Card style={{ minWidth: 600, marginTop: 16 }}>
+          <Typography.Title level={5} style={{ marginTop: 0 }}>
+            {this.props.t("Blocklist Metrics")}
+          </Typography.Title>
+          <BlocklistStats />
         </Card>
       </Flex>
     );

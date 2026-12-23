@@ -8,10 +8,13 @@
 //!    - `allow=false` → 403 FORBIDDEN
 //!    - `mode=log_only` → 200 OK
 //!    - `mode=off` → skip
-//! 4. Si ninguna regla matcheó → check Ban
+//! 4. Si ninguna regla matcheó → check blocklist comunitario
+//!    - fuente `enforce` → 403 FORBIDDEN (audit `denied`, contador `enforce`)
+//!    - fuente `log_only` → se audita y se sigue (contador `log_only`)
+//! 5. Si tampoco → check Ban
 //!    - Baneado → 403 FORBIDDEN
 //!    - No baneado → 200 OK
-//! 5. Stats + audit log
+//! 6. Stats + audit log
 //!
 //! # Seguridad de concurrencia
 //!
@@ -19,6 +22,7 @@
 //! garantizar que el future sea `Send` (requerido por axum/tokio).
 
 use crate::audit_log;
+use crate::models::blocklist_source::MODE_ENFORCE;
 use crate::models::{AppState, BanManager, EmptyResponse};
 use axum::{Router, extract::State, http::StatusCode, response::IntoResponse, routing};
 use std::sync::Arc;
@@ -29,7 +33,10 @@ fn should_log(mode: &str, category: &str) -> bool {
     match mode {
         "all" => true,
         "pass" => matches!(category, "admitted" | "cleared" | "unmatched"),
-        "audit" => matches!(category, "denied" | "banned" | "registered" | "sanctioned"),
+        "audit" => matches!(
+            category,
+            "denied" | "banned" | "registered" | "sanctioned" | "blocklist_log_only"
+        ),
         _ => false,
     }
 }
@@ -216,6 +223,70 @@ pub async fn shuul(
         // No WAF rule matched → check Ban with rule matching
         let ip_addr: Option<std::net::IpAddr> =
             request.ip_address.as_ref().and_then(|s| s.parse().ok());
+
+        // ── Post-match blocklist check ──
+        // Sólo se llega aquí cuando **ninguna** regla del WAF matcheó: un
+        // `allow=true` ya habría hecho short-circuit a `200` en el bloque de
+        // arriba, así que la allowlist tiene prioridad natural sobre el feed.
+        // `enforce` deniega; `log_only` se audita y deja seguir el camino normal
+        // —el baneo posterior, si lo hubiera, sigue mandando—.
+        if let Some(blocklist_ip) = ip_addr
+            && let Some(matched) = app_state.blocklist.store.is_blocked(blocklist_ip)
+        {
+            app_state
+                .stats
+                .record_blocklist_hit(matched.source_id, &matched.mode);
+            if matched.mode == MODE_ENFORCE {
+                app_state.stats.record_blocked(
+                    None,
+                    Some(&country_code),
+                    Some(&method),
+                    Some(&path),
+                    request.fqdn.as_deref(),
+                );
+                if should_log(&log_all_requests, "denied") {
+                    audit_log!("denied",
+                        "pipeline": "blocklist",
+                        "source": &matched.source_name,
+                        "source_id": matched.source_id,
+                        "mode": &matched.mode,
+                        "ip": request.ip_address,
+                        "country": request.country_code,
+                        "path": request.path,
+                        "method": request.method,
+                        "ua": request.user_agent,
+                        "fqdn": request.fqdn,
+                        "query": request.query,
+                        "referer": request.referer,
+                        "category": "blocklist_enforce",
+                        "reason": "blocklist_enforce",
+                    );
+                }
+                return EmptyResponse::create(
+                    StatusCode::FORBIDDEN,
+                    &format!("Blocked by blocklist source «{}»", matched.source_name),
+                );
+            }
+            // `log_only`: se registra y la petición sigue su curso normal.
+            if should_log(&log_all_requests, "blocklist_log_only") {
+                audit_log!("blocklist_log_only",
+                    "pipeline": "blocklist",
+                    "source": &matched.source_name,
+                    "source_id": matched.source_id,
+                    "mode": &matched.mode,
+                    "ip": request.ip_address,
+                    "country": request.country_code,
+                    "path": request.path,
+                    "method": request.method,
+                    "ua": request.user_agent,
+                    "fqdn": request.fqdn,
+                    "query": request.query,
+                    "referer": request.referer,
+                    "category": "blocklist_log_only",
+                );
+            }
+        }
+
         if let Some(ip) = ip_addr {
             let (reason, should_block, ban_rule_id, ban_rule_name) = {
                 let rules = match app_state.rules.lock() {
@@ -723,6 +794,7 @@ mod tests {
             settings: Mutex::new(settings),
             pending_bans: Mutex::new(Vec::new()),
             ip_list_store: IpListStore::empty(),
+            blocklist: Default::default(),
             oidc_metadata: tokio::sync::RwLock::new(None),
             jwt_validator: tokio::sync::RwLock::new(None),
             oidc_states: tokio::sync::Mutex::new(HashMap::new()),
@@ -860,12 +932,304 @@ mod tests {
             settings: Mutex::new(settings),
             pending_bans: Mutex::new(Vec::new()),
             ip_list_store: IpListStore::empty(),
+            blocklist: Default::default(),
             oidc_metadata: tokio::sync::RwLock::new(None),
             jwt_validator: tokio::sync::RwLock::new(None),
             oidc_states: tokio::sync::Mutex::new(HashMap::new()),
             oidc_client_id: None,
             oidc_redirect_url: None,
         })
+    }
+
+    // ── blocklists: la etapa post-match del WAF ──
+
+    /// Pool `SQLite` en memoria con el esquema de producción aplicado.
+    async fn migrated_pool() -> sqlx::SqlitePool {
+        use sqlx::migrate::Migrator;
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        use std::str::FromStr;
+
+        let opts = SqliteConnectOptions::from_str("sqlite::memory:")
+            .expect("url sqlite válida")
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await
+            .expect("pool en memoria");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+        Migrator::new(path)
+            .await
+            .expect("cargar migraciones")
+            .run(&pool)
+            .await
+            .expect("aplicar migraciones");
+        pool
+    }
+
+    /// AppState con fuentes de blocklist sembradas (`name`, `mode`, redes) y la
+    /// instantánea en memoria ya cargada, más las reglas del WAF que se indiquen.
+    async fn build_blocklist_app_state(
+        sources: &[(&str, &str, &[&str])],
+        rules: Vec<CacheRule>,
+    ) -> Arc<AppState> {
+        use crate::models::blocklist_entry::bulk_replace;
+        use crate::models::blocklist_source::{BlocklistSource, NewBlocklistSource};
+
+        let pool = migrated_pool().await;
+        for (name, mode, networks) in sources {
+            let created = BlocklistSource::create(
+                &pool,
+                NewBlocklistSource {
+                    name: (*name).to_string(),
+                    url: format!("https://x.test/{name}.txt"),
+                    format: None,
+                    mode: Some((*mode).to_string()),
+                    enabled: None,
+                    refresh_interval_secs: None,
+                },
+            )
+            .await
+            .expect("crear la fuente de blocklist");
+            let entries: Vec<String> = networks.iter().map(|n| (*n).to_string()).collect();
+            bulk_replace(&pool, created.id, &entries)
+                .await
+                .expect("cargar las entradas del feed");
+        }
+        let store = crate::models::BlocklistStore::load(&pool)
+            .await
+            .expect("cargar la instantánea de blocklists");
+
+        let settings = Settings {
+            default_rule_mode: "enforce".to_string(),
+            log_retention_days: 30,
+            log_all_requests: "all".to_string(),
+        };
+
+        Arc::new(AppState {
+            pool,
+            secret: "test-secret".to_string(),
+            geoip: load_geoip_service().expect("GeoIP database not found"),
+            tor_service: crate::models::TorService::new(),
+            rules: Mutex::new(rules),
+            stats: StatsCollector::new(),
+            static_dir: "static".to_string(),
+            ban_manager: Mutex::new(BanManager::new(3600, false, vec![1], 86400, 7)),
+            rate_limiter: Mutex::new(HashMap::new()),
+            settings: Mutex::new(settings),
+            pending_bans: Mutex::new(Vec::new()),
+            ip_list_store: IpListStore::empty(),
+            blocklist: crate::models::BlocklistRuntime {
+                store,
+                config: Default::default(),
+                refresh_lock: tokio::sync::Mutex::new(()),
+            },
+            oidc_metadata: tokio::sync::RwLock::new(None),
+            jwt_validator: tokio::sync::RwLock::new(None),
+            oidc_states: tokio::sync::Mutex::new(HashMap::new()),
+            oidc_client_id: None,
+            oidc_redirect_url: None,
+        })
+    }
+
+    /// Limpia el colector de logs y toma el test-lock: los eventos de auditoría
+    /// viven en un buffer global compartido por todos los tests.
+    async fn lock_and_clear_logs() -> tokio::sync::MutexGuard<'static, ()> {
+        let guard = TEST_LOCK.lock().await;
+        if let Ok(mut collector) = LOG_COLLECTOR.lock() {
+            *collector = crate::models::log_collector::LogCollector::new(1000);
+        }
+        guard
+    }
+
+    /// Una fuente `enforce` con la IP del cliente responde `403`, audita `denied`
+    /// y suma al contador de blocklist.
+    #[tokio::test]
+    async fn test_blocklist_enforce_blocks_with_audit_and_stats() {
+        let _guard = lock_and_clear_logs().await;
+        let app_state =
+            build_blocklist_app_state(&[("firehol", "enforce", &["1.2.3.0/24"])], Vec::new()).await;
+
+        let response = super::shuul(
+            State(Arc::clone(&app_state)),
+            build_headers("1.2.3.45", "example.com", "/"),
+        )
+        .await;
+        assert_eq!(
+            response.into_response().status(),
+            403,
+            "una IP de un feed `enforce` debe denegarse"
+        );
+
+        assert_eq!(app_state.stats.get_blocklist_hits_enforce(), 1);
+        assert_eq!(app_state.stats.get_blocklist_hits_log_only(), 0);
+        assert_eq!(app_state.stats.get_total_blocked(), 1);
+
+        let entries = LOG_COLLECTOR.lock().map(|c| c.all()).unwrap_or_default();
+        let denied = entries
+            .iter()
+            .find(|e| e.event == "denied")
+            .expect("debe haber un evento `denied`");
+        assert_eq!(denied.pipeline, "blocklist");
+        assert_eq!(denied.ip.as_deref(), Some("1.2.3.45"));
+        assert_eq!(
+            denied.reason.as_deref(),
+            Some("blocklist_enforce"),
+            "el evento debe marcar la categoría del feed; evento: {denied:?}"
+        );
+    }
+
+    /// Una fuente `log_only` **no** bloquea: responde `200`, audita
+    /// `blocklist_log_only` y suma al contador de log_only.
+    #[tokio::test]
+    async fn test_blocklist_log_only_registers_without_blocking() {
+        let _guard = lock_and_clear_logs().await;
+        let app_state =
+            build_blocklist_app_state(&[("spamhaus", "log_only", &["1.2.3.45"])], Vec::new()).await;
+
+        let response = super::shuul(
+            State(Arc::clone(&app_state)),
+            build_headers("1.2.3.45", "example.com", "/"),
+        )
+        .await;
+        assert_eq!(
+            response.into_response().status(),
+            200,
+            "`log_only` registra pero no bloquea"
+        );
+
+        assert_eq!(app_state.stats.get_blocklist_hits_log_only(), 1);
+        assert_eq!(app_state.stats.get_blocklist_hits_enforce(), 0);
+        assert_eq!(app_state.stats.get_total_blocked(), 0);
+
+        let entries = LOG_COLLECTOR.lock().map(|c| c.all()).unwrap_or_default();
+        let log_only = entries
+            .iter()
+            .find(|e| e.event == "blocklist_log_only")
+            .expect("debe haber un evento `blocklist_log_only`");
+        assert_eq!(log_only.pipeline, "blocklist");
+        assert_eq!(log_only.ip.as_deref(), Some("1.2.3.45"));
+    }
+
+    /// Una IP fuera de todo feed no produce hit de blocklist ni evento.
+    #[tokio::test]
+    async fn test_blocklist_ignores_ips_outside_the_feeds() {
+        let _guard = lock_and_clear_logs().await;
+        let app_state =
+            build_blocklist_app_state(&[("firehol", "enforce", &["1.2.3.0/24"])], Vec::new()).await;
+
+        let response = super::shuul(
+            State(Arc::clone(&app_state)),
+            build_headers("8.8.8.8", "example.com", "/"),
+        )
+        .await;
+        assert_eq!(response.into_response().status(), 200);
+        assert_eq!(app_state.stats.get_blocklist_hits_enforce(), 0);
+        assert_eq!(app_state.stats.get_blocklist_hits_log_only(), 0);
+    }
+
+    /// La prioridad de la allowlist es la del pipeline: una regla `allow=true` que
+    /// casa hace short-circuit a `200` **antes** del feed, aunque la IP esté en
+    /// una fuente `enforce`.
+    #[tokio::test]
+    async fn test_blocklist_does_not_override_an_allow_rule() {
+        let _guard = lock_and_clear_logs().await;
+        let allow_rule = Rule {
+            allow: true,
+            ..waf_rule(201, "allow-infra", 10, "", r"^/allowed$")
+        };
+        let app_state = build_blocklist_app_state(
+            &[("firehol", "enforce", &["1.2.3.45"])],
+            vec![CacheRule::from_rule(&allow_rule)],
+        )
+        .await;
+
+        let response = super::shuul(
+            State(Arc::clone(&app_state)),
+            build_headers("1.2.3.45", "example.com", "/allowed"),
+        )
+        .await;
+        assert_eq!(
+            response.into_response().status(),
+            200,
+            "la regla `allow` gana y el feed no llega a evaluarse"
+        );
+        assert_eq!(
+            app_state.stats.get_blocklist_hits_enforce(),
+            0,
+            "un allow no puede contabilizarse como hit de blocklist"
+        );
+
+        let entries = LOG_COLLECTOR.lock().map(|c| c.all()).unwrap_or_default();
+        assert!(
+            !entries.iter().any(|e| e.pipeline == "blocklist"),
+            "el feed no debe auditar nada cuando la allowlist gana; eventos: {entries:?}"
+        );
+    }
+
+    /// Con varias fuentes, manda la que contiene la IP: una IP que sólo está en la
+    /// fuente `log_only` responde `200` y se audita como `log_only`.
+    #[tokio::test]
+    async fn test_blocklist_multiple_sources_apply_the_matching_one() {
+        let _guard = lock_and_clear_logs().await;
+        let app_state = build_blocklist_app_state(
+            &[
+                ("netblock-enforce", "enforce", &["10.0.0.0/8"]),
+                ("spamhaus", "log_only", &["1.2.3.45"]),
+            ],
+            Vec::new(),
+        )
+        .await;
+
+        let response = super::shuul(
+            State(Arc::clone(&app_state)),
+            build_headers("1.2.3.45", "example.com", "/"),
+        )
+        .await;
+        assert_eq!(
+            response.into_response().status(),
+            200,
+            "la IP sólo está en la fuente `log_only`"
+        );
+        assert_eq!(app_state.stats.get_blocklist_hits_log_only(), 1);
+        assert_eq!(app_state.stats.get_blocklist_hits_enforce(), 0);
+
+        let entries = LOG_COLLECTOR.lock().map(|c| c.all()).unwrap_or_default();
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.event == "blocklist_log_only" && e.pipeline == "blocklist"),
+            "el evento debe nombrar la fuente que casó; eventos: {entries:?}"
+        );
+    }
+
+    /// La allowlist del WAF no impide que un **baneo** siga mandando: el feed no
+    /// rompe el camino de baneo posterior.
+    #[tokio::test]
+    async fn test_blocklist_does_not_break_the_ban_pipeline() {
+        let _guard = lock_and_clear_logs().await;
+        let app_state =
+            build_blocklist_app_state(&[("spamhaus", "log_only", &["1.2.3.45"])], Vec::new()).await;
+        if let Ok(mut ban_manager) = app_state.ban_manager.lock() {
+            let _ = ban_manager.ban(
+                IpAddr::V4(Ipv4Addr::new(1, 2, 3, 45)),
+                None,
+                "manual".to_string(),
+                None,
+            );
+        }
+
+        let response = super::shuul(
+            State(Arc::clone(&app_state)),
+            build_headers("1.2.3.45", "example.com", "/"),
+        )
+        .await;
+        assert_eq!(
+            response.into_response().status(),
+            403,
+            "con `log_only` el baneo existente sigue denegando"
+        );
+        assert_eq!(app_state.stats.get_blocklist_hits_log_only(), 1);
     }
 
     /// Tarea 1.17: una denegación por una regla **con** pipeline produce un

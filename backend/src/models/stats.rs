@@ -22,6 +22,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use tracing::{debug, error, info, warn};
 
+use crate::models::blocklist_source::MODE_ENFORCE;
+
 /// Un bucket temporal con conteos agregados.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Bucket {
@@ -64,6 +66,15 @@ struct StatsSnapshot {
     minute_series: Vec<Bucket>,
     #[serde(default)]
     method_series: HashMap<String, Vec<MethodBucket>>,
+    /// Hits de blocklist en modo `enforce` (respuesta `403`).
+    #[serde(default)]
+    blocklist_hits_enforce: u64,
+    /// Hits de blocklist en modo `log_only` (se registra, se deja pasar).
+    #[serde(default)]
+    blocklist_hits_log_only: u64,
+    /// Hits de blocklist por `source_id`, para el top de fuentes del dashboard.
+    #[serde(default)]
+    blocklist_top_sources: HashMap<i64, u64>,
 }
 
 /// Colector de estadísticas en memoria.
@@ -79,6 +90,9 @@ pub struct StatsCollector {
     hour_series: Mutex<Vec<Bucket>>,
     day_series: Mutex<Vec<Bucket>>,
     method_series: Mutex<HashMap<String, Vec<MethodBucket>>>,
+    blocklist_hits_enforce: AtomicU64,
+    blocklist_hits_log_only: AtomicU64,
+    blocklist_top_sources: Mutex<HashMap<i64, u64>>,
     last_persist: AtomicI64,
 }
 
@@ -98,6 +112,9 @@ impl StatsCollector {
             hour_series: Mutex::new(Vec::with_capacity(24)),
             day_series: Mutex::new(Vec::with_capacity(31)),
             method_series: Mutex::new(HashMap::new()),
+            blocklist_hits_enforce: AtomicU64::new(0),
+            blocklist_hits_log_only: AtomicU64::new(0),
+            blocklist_top_sources: Mutex::new(HashMap::new()),
             last_persist: AtomicI64::new(Utc::now().timestamp()),
         }
     }
@@ -145,6 +162,15 @@ impl StatsCollector {
                         }
                         if let Ok(mut map) = stats.method_series.lock() {
                             *map = snapshot.method_series;
+                        }
+                        stats
+                            .blocklist_hits_enforce
+                            .store(snapshot.blocklist_hits_enforce, Ordering::Relaxed);
+                        stats
+                            .blocklist_hits_log_only
+                            .store(snapshot.blocklist_hits_log_only, Ordering::Relaxed);
+                        if let Ok(mut map) = stats.blocklist_top_sources.lock() {
+                            *map = snapshot.blocklist_top_sources;
                         }
                         info!(
                             "StatsCollector: loaded snapshot (blocked={}, allowed={})",
@@ -216,6 +242,13 @@ impl StatsCollector {
                 .clone(),
             method_series: self
                 .method_series
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+            blocklist_hits_enforce: self.blocklist_hits_enforce.load(Ordering::Relaxed),
+            blocklist_hits_log_only: self.blocklist_hits_log_only.load(Ordering::Relaxed),
+            blocklist_top_sources: self
+                .blocklist_top_sources
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
@@ -320,6 +353,23 @@ impl StatsCollector {
 
         self.add_to_bucket(true, now);
         self.add_method_to_bucket(method, now);
+    }
+
+    /// Registra un hit de blocklist contra una fuente.
+    ///
+    /// El total se lleva por modo —`enforce` es una denegación, `log_only` un
+    /// registro— y el desglose por fuente alimenta el *top* del dashboard. El
+    /// nombre de la fuente se resuelve al leer, no al escribir: una fuente
+    /// renombrada aparece con su nombre nuevo sin perder su histórico.
+    pub fn record_blocklist_hit(&self, source_id: i64, mode: &str) {
+        if mode == MODE_ENFORCE {
+            self.blocklist_hits_enforce.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.blocklist_hits_log_only.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Ok(mut map) = self.blocklist_top_sources.lock() {
+            *map.entry(source_id).or_insert(0) += 1;
+        }
     }
 
     /// Añade un evento al bucket temporal correspondiente.
@@ -477,6 +527,30 @@ impl StatsCollector {
         vec
     }
 
+    /// Total de hits de blocklist en modo `enforce` (denegaciones `403`).
+    pub fn get_blocklist_hits_enforce(&self) -> u64 {
+        self.blocklist_hits_enforce.load(Ordering::Relaxed)
+    }
+
+    /// Total de hits de blocklist en modo `log_only` (registrados, no bloqueados).
+    pub fn get_blocklist_hits_log_only(&self) -> u64 {
+        self.blocklist_hits_log_only.load(Ordering::Relaxed)
+    }
+
+    /// Top de fuentes de blocklist por hits, de mayor a menor, acotado a 10.
+    pub fn get_blocklist_top_sources(&self) -> Vec<(i64, u64)> {
+        let mut vec: Vec<(i64, u64)> = self
+            .blocklist_top_sources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|(k, v)| (*k, *v))
+            .collect();
+        vec.sort_by_key(|b| std::cmp::Reverse(b.1));
+        vec.truncate(10);
+        vec
+    }
+
     /// Devuelve la serie temporal según la unidad solicitada.
     pub fn get_evolution(&self, unit: &str) -> Vec<Bucket> {
         let series = match unit {
@@ -522,5 +596,32 @@ impl StatsCollector {
 impl Default for StatsCollector {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::blocklist_source::MODE_LOG_ONLY;
+
+    /// Los hits de blocklist se acumulan por modo, independientes de los totales
+    /// generales de peticiones, y el top de fuentes los desglosa por `source_id`.
+    #[test]
+    fn blocklist_hits_are_counted_by_mode_and_source() {
+        let stats = StatsCollector::new();
+        stats.record_blocklist_hit(1, MODE_ENFORCE);
+        stats.record_blocklist_hit(1, MODE_ENFORCE);
+        stats.record_blocklist_hit(2, MODE_LOG_ONLY);
+
+        assert_eq!(stats.get_blocklist_hits_enforce(), 2);
+        assert_eq!(stats.get_blocklist_hits_log_only(), 1);
+        assert_eq!(
+            stats.get_total_blocked(),
+            0,
+            "un hit de blocklist no es un bloqueo general hasta que el WAF lo registre"
+        );
+
+        let top = stats.get_blocklist_top_sources();
+        assert_eq!(top, vec![(1, 2), (2, 1)], "el top va de mayor a menor");
     }
 }

@@ -13,6 +13,7 @@
 //! 6. Carga las estadísticas desde la BD
 //! 7. Arranca el servidor Axum en `0.0.0.0:3000`
 
+mod blocklist_fetch;
 mod constants;
 mod http;
 mod journald_reader;
@@ -28,15 +29,15 @@ use axum::{
 };
 use dotenv::dotenv;
 use http::{
-    auth_router, ban_router, health_router, ip_list_router, log_router, rate_limit_profile_router,
-    report_router, require_auth, rule_router, settings_router, shuul_router, stats_router,
-    template_router, util_router,
+    auth_router, ban_router, blocklist_source_router, health_router, ip_list_router, log_router,
+    rate_limit_profile_router, report_router, require_auth, rule_router, settings_router,
+    shuul_router, stats_router, template_router, util_router,
 };
 use maxminddb::Reader;
 use models::CacheRule;
 use models::{
-    AppState, BanManager, Error, GeoIpService, IpListStore, JwtValidator, OidcMetadata, PendingBan,
-    RateLimitProfile, RateLimiter, Settings, StatsCollector, TorService,
+    AppState, BanManager, BlocklistStore, Error, GeoIpService, IpListStore, JwtValidator,
+    OidcMetadata, PendingBan, RateLimitProfile, RateLimiter, Settings, StatsCollector, TorService,
 };
 use sqlx::{
     migrate::{MigrateDatabase, Migrator},
@@ -246,6 +247,28 @@ async fn main() -> Result<(), Error> {
     let pending_bans: Mutex<Vec<PendingBan>> = Mutex::new(Vec::new());
     let stats = StatsCollector::load(&pool).await;
 
+    // ── Blocklists comunitarias ──────────────────────────────────────────────
+    // La instantánea se carga **antes** de construir el estado: el WAF la
+    // consulta en cada petición, así que arrancar sin ella sería arrancar sin la
+    // capa de reputación. Un fallo de carga deja el store vacío (fail-open
+    // respecto al refresco, nunca respecto a la data ya validada).
+    let blocklist_config = blocklist_fetch::BlocklistConfig::from_env();
+    info!(
+        "Blocklists: scheduler={}, tick={}s, timeout={}s, máx entradas/fuente={}",
+        blocklist_config.refresh_enabled,
+        blocklist_config.tick_secs,
+        blocklist_config.http_timeout_secs,
+        blocklist_config.max_entries_per_source
+    );
+    let blocklist_store = BlocklistStore::load(&pool).await.unwrap_or_else(|e| {
+        warn!("Failed to load blocklists (starting empty): {e}");
+        BlocklistStore::empty()
+    });
+    info!(
+        "Loaded {} blocklist source(s) into the in-memory snapshot",
+        blocklist_store.source_count()
+    );
+
     // ── OIDC / SSO Configuration (REQUIRED) ──
     let oidc_issuer_url =
         var("OIDC_ISSUER_URL").expect("OIDC_ISSUER_URL environment variable is mandatory");
@@ -276,6 +299,11 @@ async fn main() -> Result<(), Error> {
         settings,
         pending_bans,
         ip_list_store,
+        blocklist: models::BlocklistRuntime {
+            store: blocklist_store,
+            config: blocklist_config,
+            refresh_lock: tokio::sync::Mutex::new(()),
+        },
         oidc_metadata: tokio::sync::RwLock::new(None),
         jwt_validator: tokio::sync::RwLock::new(None),
         oidc_states: tokio::sync::Mutex::new(HashMap::new()),
@@ -418,6 +446,26 @@ async fn main() -> Result<(), Error> {
         }
     });
 
+    // Background task: sincroniza los feeds de blocklist cuyo intervalo venció.
+    // Fail-open: un feed caído marca su fuente como `failed` y el WAF sigue
+    // operando con la última instantánea buena.
+    if blocklist_config.refresh_enabled {
+        let blocklist_state = Arc::clone(&app_state);
+        tokio::spawn(async move {
+            let tick = blocklist_state.blocklist.config.tick_secs.max(1);
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(tick));
+            loop {
+                interval.tick().await;
+                let refreshed = blocklist_fetch::refresh_due_sources(&blocklist_state).await;
+                if refreshed > 0 {
+                    debug!("Blocklists: {refreshed} fuente(s) refrescada(s) en este tick");
+                }
+            }
+        });
+    } else {
+        info!("Blocklist scheduler disabled (BLOCKLIST_REFRESH_ENABLED=false)");
+    }
+
     // Background task: stream Traefik access logs from systemd-journal-gatewayd
     // into the Jail pipeline. Fail-open: if the gateway is unreachable the
     // reader logs a warning and retries, the WAF pipeline is unaffected.
@@ -447,6 +495,7 @@ async fn main() -> Result<(), Error> {
         .nest("/settings", settings_router())
         .nest("/rate-limit-profiles", rate_limit_profile_router())
         .nest("/ip-lists", ip_list_router())
+        .nest("/blocklist-sources", blocklist_source_router())
         .route_layer(axum_middleware::from_fn_with_state(
             app_state.clone(),
             require_auth,

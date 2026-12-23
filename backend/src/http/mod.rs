@@ -15,6 +15,7 @@
 
 mod auth;
 mod ban;
+pub mod blocklist_source;
 mod health;
 mod ip_list;
 pub mod log;
@@ -30,6 +31,7 @@ mod util;
 
 pub use auth::auth_router;
 pub use ban::ban_router;
+pub use blocklist_source::blocklist_source_router;
 pub use health::health_router;
 pub use ip_list::ip_list_router;
 pub use log::log_router;
