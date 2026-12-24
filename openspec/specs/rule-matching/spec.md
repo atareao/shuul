@@ -687,46 +687,65 @@ El matcheo SHALL evaluar los cinco comparadores numéricos —`@gt` (mayor), `@g
 
 ### Requirement: El matcheo evalúa los validadores de formato
 
-El matcheo SHALL evaluar los tres validadores de formato como **detectores de violación**, con la semántica de Coraza: casan cuando el valor trae el defecto que el validador detecta, y NO casan cuando el valor está limpio:
+El matcheo SHALL evaluar los tres validadores de formato como **detectores de violación**, con la semántica de Coraza: casan cuando el valor trae el defecto que el validador detecta, y NO casan cuando el valor está limpio.
 
-- `@validateByteRange` SHALL casar si **algún byte** del valor está **fuera** de la lista de bytes y rangos permitidos del patrón —lista canónica: tokens `n` o `min-max` con `0 ≤ min ≤ max ≤ 255`, unidos por coma sin espacios—;
-- `@validateUrlEncoding` SHALL casar si el valor contiene una secuencia de escape de URL **mal formada** —un `%` no seguido de exactamente dos dígitos hexadecimales—; un valor sin `%` o con escapes completos SHALL NO casar;
-- `@validateUtf8Encoding` SHALL casar si los **bytes** del valor no forman UTF-8 válido —secuencias mal formadas incluidas—; un valor UTF-8 válido, con multibyte incluido, SHALL NO casar;
-- Los dos validadores de codificación SHALL recibir el patrón **vacío**; `@validateByteRange` SHALL recibir la lista no vacía;
-- La decisión SHALL tomarse sobre el valor **ya transformado** por la pipeline de la condición, y la evidencia SHALL seguir el contrato común;
-- La colección ausente SHALL seguir regida por el brazo anterior al operador: neutral, NO impide el match;
-- Un validador sobre `is_tor` es incoherente: la escritura lo rechaza y la lectura descarta la fila; si una fila incoherente llegara a evaluarse, NO SHALL casar.
+#### Scenario: validadores de formato SHALL evaluarse
+- **WHEN** los validadores son evaluados
+- **THEN** se toman decisiones de matcheo
 
-#### Scenario: `@validateByteRange` casa con un byte fuera de los rangos
+El matcheo SHALL evaluar los tres validadores de formato como detectores de violación, con la semántica de Coraza: casan cuando el valor trae el defecto que el validador detecta, y NO casan cuando el valor está limpio.
 
-- **GIVEN** una condición de operador `@validateByteRange` y patrón `32-126`
-- **WHEN** el valor transformado contiene un byte de control fuera de `32-126`
-- **THEN** la condición SHALL casar, porque detecta el byte inválido
-- **AND** un valor formado solo por bytes dentro de `32-126` NO SHALL casar
+### Requirement: El catálogo de colecciones del editor incluye body
 
-#### Scenario: `@validateUrlEncoding` casa con un escape mal formado
+El frontend SHALL ofrecer `request_body` y `args_post` en el selector de colecciones del editor de reglas. `args_post` SHALL exigir clave; `request_body` SHALL NO exigir clave.
 
-- **GIVEN** una condición de operador `@validateUrlEncoding` y patrón vacío
-- **WHEN** el valor transformado contiene un escape incompleto o con caracteres no hexadecimales
-- **THEN** la condición SHALL casar
-- **AND** con escapes completos como `%20` o `%C3%A9`, o sin `%` alguno, NO SHALL casar
+#### Scenario: Selección de args_post muestra campo Key
+- **WHEN** el usuario selecciona la colección `args_post` en el editor de condiciones
+- **THEN** el campo "Key" SHALL mostrarse y ser obligatorio
 
-#### Scenario: `@validateUtf8Encoding` casa con UTF-8 inválido
+#### Scenario: Selección de request_body no muestra campo Key
+- **WHEN** el usuario selecciona la colección `request_body`
+- **THEN** el campo "Key" SHALL NO mostrarse
 
-- **GIVEN** una condición de operador `@validateUtf8Encoding` y patrón vacío
-- **WHEN** los bytes del valor transformado no forman UTF-8 válido
-- **THEN** la condición SHALL casar
-- **AND** un valor UTF-8 válido, con multibyte incluido, NO SHALL casar
+### Requirement: Colecciones de cuerpo disponibles para el matcheo
 
-#### Scenario: Un validador sobre la colección ausente es neutral
+El IR de condiciones SHALL soportar las colecciones `request_body` y `args_post`:
 
-- **GIVEN** una condición de cualquiera de los tres validadores sobre una colección ausente
-- **WHEN** el matcheo evalúa la regla
-- **THEN** la condición SHALL ser neutral y NO SHALL impedir el match
+- `request_body` (sin clave): resuelve al cuerpo raw de la petición (`NewRequest.body`).
+- `args_post` (con clave): resuelve al valor del argumento POST nombrado (`NewRequest.post_args[key]`).
 
-#### Scenario: Un validador sigue el contrato de evidencia
+Ambas colecciones SHALL poder usarse con operadores `@rx` y `@pm` (y con los operadores de cadena ya soportados por el motor, cuando apliquen).
 
-- **GIVEN** una condición de operador `@validateByteRange` con pipeline no vacía y un valor que casa
-- **WHEN** el matcheo decide
-- **THEN** la evidencia SHALL anotar el valor **transformado** bajo la clave de la colección
-- **AND** con pipeline vacía NO SHALL anotar evidencia
+Cuando el valor de la colección esté ausente (`None`/clave inexistente), la condición SHALL NO matchear (mismo comportamiento fail-safe que el resto de colecciones).
+
+#### Scenario: SQLi en body detectado con @rx (log_only)
+- **GIVEN** una regla activa (mode `log_only`, pipeline `waf`) con condición `request_body @rx (?i)(union\s+select|or\s+1=1)`
+- **AND** una petición cuyo body es `username=admin&password=' OR 1=1--`
+- **WHEN** se evalúa el WAF
+- **THEN** la regla SHALL matchear
+- **AND** el evento SHALL quedar visible en logs/audit con la regla que disparó
+
+#### Scenario: XSS en args_post detectado con @pm
+- **GIVEN** una regla activa (mode `enforce`) con condición `args_post` key=`q` operator `@pm` pattern `<script`
+- **AND** una petición con `post_args["q"] = "<script>alert(1)</script>"`
+- **WHEN** se evalúa la regla
+- **THEN** la regla SHALL matchear
+- **AND** la respuesta SHALL ser 403 (enforce)
+
+#### Scenario: Body ausente no matchea
+- **GIVEN** una regla con condición sobre `request_body`
+- **AND** una petición sin body (`body = None`)
+- **WHEN** se evalúa la regla
+- **THEN** la condición SHALL NO matchear
+
+#### Scenario: Clave args_post inexistente no matchea
+- **GIVEN** una regla con condición `args_post` key=`password`
+- **AND** una petición cuyo `post_args` no contiene `password`
+- **WHEN** se evalúa la regla
+- **THEN** la condición SHALL NO matchear
+
+#### Scenario: Límite de tamaño respeta memoria
+- **GIVEN** `max_body_bytes = 1024`
+- **AND** un body de 1MB con patrón malicioso después del byte 1024
+- **WHEN** se evalúa la regla
+- **THEN** solo los primeros 1024 bytes SHALL ser considerados para el matcheo

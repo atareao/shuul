@@ -91,6 +91,8 @@ pub async fn run_jail_pipeline(
         ip_address: Some(payload.ip_address.clone()),
         protocol: payload.protocol.clone(),
         fqdn: payload.fqdn.clone(),
+        body: None,
+        post_args: BTreeMap::new(),
         path: payload.path.clone(),
         query: payload.query.clone(),
         city_name: ip_data
@@ -128,6 +130,7 @@ pub async fn run_jail_pipeline(
     };
     request.derive_path_collections();
 
+    request.derive_body_collections();
     // ── Step 2: Match against ALL cached rules (fail2ban-style: múltiples jails) ──
     let matches: Vec<(i32, i32, String)> = {
         let rules = match app_state.rules.lock() {

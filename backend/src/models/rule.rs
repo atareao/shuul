@@ -2230,6 +2230,8 @@ mod tests {
             x_request_id: None,
             cookies: BTreeMap::new(),
             headers: BTreeMap::new(),
+            body: None,
+            post_args: BTreeMap::new(),
             query_args: BTreeMap::new(),
             basename: None,
             extension: None,
