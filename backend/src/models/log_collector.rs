@@ -80,13 +80,14 @@ impl LogCollector {
 
     /// Number of entries in the buffer.
     #[must_use]
+    #[allow(clippy::missing_const_for_fn)]
     pub fn len(&self) -> usize {
         self.buffer.len()
     }
 
     /// Whether the buffer is empty.
     #[must_use]
-    #[allow(dead_code)]
+    #[allow(dead_code, clippy::missing_const_for_fn)]
     pub fn is_empty(&self) -> bool {
         self.buffer.is_empty()
     }

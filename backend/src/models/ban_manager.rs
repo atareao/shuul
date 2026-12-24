@@ -663,9 +663,9 @@ mod tests {
         assert_eq!(ban2.ban_duration_seconds, 7200);
         // ban2 borrow ends here (NLL) — now we can immutably borrow bm
 
-        let bans = bm.bans_for_ip(&ip);
+        let ip_bans = bm.bans_for_ip(&ip);
         assert_eq!(
-            bans.len(),
+            ip_bans.len(),
             1,
             "should have only 1 ban (replaced, not appended)"
         );
@@ -684,10 +684,10 @@ mod tests {
         // Second ban with DIFFERENT rule_id=Some(2) — should APPEND
         let _ban2 = bm.ban(ip, Some(2), "second".to_string(), None);
 
-        let bans = bm.bans_for_ip(&ip);
-        assert_eq!(bans.len(), 2, "should have 2 bans (different rule_ids)");
-        assert_eq!(bans[0].rule_id, Some(1), "first ban rule_id unchanged");
-        assert_eq!(bans[1].rule_id, Some(2), "second ban has new rule_id");
+        let ip_bans = bm.bans_for_ip(&ip);
+        assert_eq!(ip_bans.len(), 2, "should have 2 bans (different rule_ids)");
+        assert_eq!(ip_bans[0].rule_id, Some(1), "first ban rule_id unchanged");
+        assert_eq!(ip_bans[1].rule_id, Some(2), "second ban has new rule_id");
     }
 
     #[test]
@@ -723,14 +723,14 @@ mod tests {
         // Second ban with SAME rule_id — first is expired, so APPEND
         let _ban2 = bm.ban(ip, Some(1), "second".to_string(), None);
 
-        let bans = bm.bans_for_ip(&ip);
+        let ip_bans = bm.bans_for_ip(&ip);
         assert_eq!(
-            bans.len(),
+            ip_bans.len(),
             2,
             "expired ban should not be replaced, only active ones"
         );
-        assert!(bans[0].is_expired(), "first ban should be expired");
-        assert!(!bans[1].is_expired(), "second ban should be active");
+        assert!(ip_bans[0].is_expired(), "first ban should be expired");
+        assert!(!ip_bans[1].is_expired(), "second ban should be active");
     }
 
     // ------------------------------------------------------------------

@@ -120,9 +120,10 @@ describe("BlocklistsPage", () => {
     messageSuccessSpy = vi.spyOn(message, "success");
   });
 
-  afterEach(() => {
-    cleanup();
+  afterEach(async () => {
     resetAntdPortals();
+    cleanup();
+    await new Promise((resolve) => setTimeout(resolve, 0));
     vi.restoreAllMocks();
   });
 
