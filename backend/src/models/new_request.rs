@@ -41,6 +41,12 @@ pub struct NewRequest {
     #[serde(default)]
     pub query_args: BTreeMap<String, String>,
     /// Último segmento no vacío del path, si existe.
+    /// Body crudo de la petición (cuando está disponible, ej. del pipeline TCP).
+    #[serde(default)]
+    pub body: Option<String>,
+    /// Argumentos POST parseados del body, por Content-Type.
+    #[serde(default)]
+    pub post_args: BTreeMap<String, String>,
     pub basename: Option<String>,
     /// Subcadena tras el último punto del basename, si ese punto no es el primer
     /// carácter.
@@ -90,6 +96,25 @@ impl NewRequest {
                 .filter(|ext| !ext.is_empty())
                 .map(str::to_string)
         });
+    }
+
+    /// Deriva colecciones dependientes del body (`post_args`).
+    ///
+    /// Parsear body si está disponible (form‑urlencoded simple).
+    /// Si el `body` está vacío o no hay `body`, `post_args` quedará vacío.
+    pub fn derive_body_collections(&mut self) {
+        // Parsear body si está disponible (form‑urlencoded simple).
+        if let Some(body) = &self.body {
+            for pair in body.split('&') {
+                if let Some((name, value)) = pair.split_once('=') {
+                    let n = name.trim();
+                    let val = value.trim();
+                    if !n.is_empty() && !val.is_empty() {
+                        self.post_args.insert(n.to_string(), val.to_string());
+                    }
+                }
+            }
+        }
     }
 
     /// Construye un `NewRequest` a partir de los encabezados HTTP y la DB `GeoIP`.
@@ -295,6 +320,8 @@ impl NewRequest {
             content_type,
             accept_language,
             x_request_id,
+            body: None,
+            post_args: BTreeMap::new(),
             cookies,
             headers: headers_map,
             query_args: BTreeMap::new(),
@@ -305,7 +332,38 @@ impl NewRequest {
             created_at: Utc::now(),
         };
         request.derive_path_collections();
+        request.derive_body_collections();
         request
+    }
+}
+impl Default for NewRequest {
+    fn default() -> Self {
+        Self {
+            ip_address: None,
+            protocol: None,
+            fqdn: None,
+            path: None,
+            query: None,
+            city_name: None,
+            country_name: None,
+            country_code: None,
+            user_agent: None,
+            method: None,
+            referer: None,
+            content_type: None,
+            accept_language: None,
+            x_request_id: None,
+            cookies: BTreeMap::new(),
+            headers: BTreeMap::new(),
+            query_args: BTreeMap::new(),
+            basename: None,
+            extension: None,
+            is_tor: None,
+            rule_id: None,
+            created_at: Utc::now(),
+            body: None,
+            post_args: BTreeMap::new(),
+        }
     }
 }
 
