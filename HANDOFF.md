@@ -13,9 +13,9 @@ Issue #165 "Community blocklists (CAPI): feed de IPs maliciosas de la comunidad"
 - Frontend: `pnpm run lint` OK, `npx tsc --noEmit` OK, `pnpm test --run` 190/190 OK, `pnpm run build` OK.
 
 ## Pendiente
-- Revisión/merge del PR #168; al merge se cierra #165.
 - Smoke manual opcional (fuente local + verify 403/200/allowlist priority, scheduler pause con `BLOCKLIST_REFRESH_ENABLED=false`).
 - Los 2 tests preexistentes de `rule_conditions_test` siguen rotos (harness migración ip_lists) — issue técnico separado.
+- #166 completado y mergeado en develop (body inspection WAF/Jail). PR #169 cerrado.
 
 ## Punto de partida
 - Revisar PR #168 (`gh pr view 168`) y atender feedback de CI/review.
