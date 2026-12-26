@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
-import { render, waitFor, cleanup } from "@testing-library/react";
+import { render, waitFor, cleanup, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { message, Modal } from "antd";
 import { InnerPage } from "./blocklists_page";
@@ -108,22 +108,94 @@ describe("BlocklistsPage", () => {
   let messageErrorSpy: ReturnType<typeof vi.spyOn>;
   let messageSuccessSpy: ReturnType<typeof vi.spyOn>;
 
+  // Issue #175: los spies de antd `message` llamaban a la implementación real,
+  // que monta un portal React por toast y deja vivo un bucle rAF de
+  // `useNoticeTimer`. En jsdom `rc-motion` no emite `transitionend`/
+  // `animationend`, así que el aviso nunca se desmonta y el callback pendiente
+  // del scheduler de React (`setImmediate`) lee `window` cuando vitest ya ha
+  // destruido jsdom → `ReferenceError: window is not defined` intermitente.
+  // Los spies son no-op: los tests solo afirman sobre los argumentos de llamada.
+  // `silentMessage` es callable y `PromiseLike<boolean>` porque el componente
+  // hace `const hide = message.loading(...); ... hide();`.
+  const silentMessage = (() => {}) as unknown as ReturnType<
+    typeof message.warning
+  >;
+
+  // Test de regresión #175. Va PRIMERO a propósito: el holder de antd `message`
+  // es module-level, así que al inicio del fichero todavía no existe ningún
+  // `.ant-message` en el DOM y el assert es determinista (en cualquier test
+  // posterior un toast previo puede dejar el portal reutilizado/desprendido).
+  it("no deja ningún portal .ant-message en el DOM tras un refresh fallido (#175)", async () => {
+    const source = makeSource({ id: 12, name: "flaky" });
+    loadDataMock.mockResolvedValue(sourcesResponse([source]));
+    refreshSourceMock.mockResolvedValue({
+      status: 200,
+      data: makeSource({
+        id: 12,
+        name: "flaky",
+        status: "failed",
+        last_error: "timeout",
+      }),
+    });
+
+    // Precondición: no hay ningún portal de toast antes de lanzar el flujo.
+    expect(document.querySelector(".ant-message")).toBeNull();
+
+    renderPage();
+    await waitFor(() => expect(rowCount()).toBe(1));
+
+    const refreshBtn = document.querySelector("[title='Refresh']");
+    expect(refreshBtn).toBeInTheDocument();
+    await userEvent.click(refreshBtn!);
+
+    // El flujo pasa por message.loading y message.warning. Aseguramos que el
+    // warning se llamó para que el test no pase por vacuidad si el flujo no
+    // llega a llamar a message.warning.
+    await waitFor(() => {
+      expect(messageWarningSpy).toHaveBeenCalledWith("timeout");
+    });
+
+    // Regresión #175: ningún toast debe dejar un portal `.ant-message` vivo en
+    // el DOM (ese portal mantiene un bucle rAF de useNoticeTimer que en jsdom no
+    // se desmonta y provoca el `window is not defined` intermitente de CI).
+    expect(document.querySelector(".ant-message")).toBeNull();
+  });
+
   beforeEach(() => {
     loadDataMock.mockReset();
     refreshSourceMock.mockReset();
     deleteSourceMock.mockReset();
     resetAntdPortals();
 
-    // Spy on antd message methods so we can assert on them without DOM dependency
-    messageWarningSpy = vi.spyOn(message, "warning");
-    messageErrorSpy = vi.spyOn(message, "error");
-    messageSuccessSpy = vi.spyOn(message, "success");
+    // Spy on antd message methods so we can assert on them without DOM dependency.
+    // No-op (mockReturnValue) para no montar portales ni dejar timers vivos (#175).
+    messageWarningSpy = vi.spyOn(message, "warning").mockReturnValue(silentMessage);
+    messageErrorSpy = vi.spyOn(message, "error").mockReturnValue(silentMessage);
+    messageSuccessSpy = vi
+      .spyOn(message, "success")
+      .mockReturnValue(silentMessage);
+    // No guardamos el spy de loading: solo nos importa silenciarlo (#175).
+    vi.spyOn(message, "loading").mockReturnValue(silentMessage);
   });
 
   afterEach(async () => {
-    resetAntdPortals();
-    cleanup();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Envolvemos la limpieza en `act()` y drenamos el scheduler de React para
+    // que ningún callback pendiente (setImmediate) pise `window` después (#175).
+    await act(async () => {
+      resetAntdPortals();
+      cleanup();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      await new Promise<void>((resolve) => {
+        const setImmediateFn = (
+          globalThis as { setImmediate?: (cb: () => void) => void }
+        ).setImmediate;
+        if (setImmediateFn) {
+          setImmediateFn(() => resolve());
+        } else {
+          resolve();
+        }
+      });
+    });
     vi.restoreAllMocks();
   });
 
