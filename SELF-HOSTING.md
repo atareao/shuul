@@ -1115,7 +1115,7 @@ services:
     networks:
       - proxy                      # Traefik network
     healthcheck:
-      test: curl -f http://localhost:3000/api/v1/health/
+      test: curl -f http://localhost:3000/api/v1/health
       interval: 60s
       timeout: 5s
       retries: 3
@@ -1168,7 +1168,7 @@ Expected output:
 ### 7.3 Verify health
 
 ```bash
-curl https://shuul.yourdomain.com/api/v1/health/
+curl https://shuul.yourdomain.com/api/v1/health
 # → "Up and running"
 ```
 
@@ -1291,7 +1291,7 @@ docker compose up -d
 ### Health Check
 
 ```bash
-curl -f http://localhost:3000/api/v1/health/
+curl -f http://localhost:3000/api/v1/health
 ```
 
 ### Log Viewer (Dashboard)
@@ -1473,7 +1473,7 @@ services:
     networks:
       - proxy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3000/api/v1/health/"]
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/v1/health"]
       interval: 60s
       timeout: 5s
       retries: 3

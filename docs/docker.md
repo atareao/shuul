@@ -17,7 +17,7 @@
 - Volúmenes: `data` (SQLite), `geo` (MaxMind, external). Para el pipeline Jail, según el transporte: `/var/run/docker.sock:/var/run/docker.sock:ro` (modo A, API de Docker por socket; `:ro` **no** limita la API, el socket es un canal de comunicación), nada (modo B, proxy TCP en red interna) o `/run/systemd/journal:/run/systemd/journal:ro` si se mantiene el backend de gatewayd (se monta el directorio, no el fichero, para sobrevivir a la recreación del socket por systemd)
 - `group_add`: obligatorio para leer un socket, porque la imagen corre como `app` (uid 1000, `USER app` en el `Dockerfile`), **no como root**; sin el grupo suplementario `connect()` falla con `EACCES`. Con gatewayd: `${JOURNALD_GROUP:-systemd-journal}` (socket `root:systemd-journal 0660`). Con la API de Docker por socket (modo A): el **gid numérico** del grupo `docker` del host (`getent group docker`; en el host de referencia `999`, distinto del `101` de `systemd-journal`) — **nunca hardcodearlo**. Se fija al **crear** el contenedor: cambiarlo exige `--force-recreate`, no `restart`. Docker resuelve el nombre del grupo contra el host, pero Podman lo resuelve contra la imagen (`alpine` no tiene el grupo) y falla al crear el contenedor: en Podman hay que dar el gid numérico. El modo B (proxy) no necesita `group_add` alguno
 - Red: `proxy` (external, para Traefik). Sin `extra_hosts`: el socket (gatewayd o Docker) no lo necesita y el proxy TCP del modo B vive en una red interna
-- Healthcheck: `curl -f http://localhost:3000/api/v1/health/` cada 60s
+- Healthcheck: `curl -f http://localhost:3000/api/v1/health` cada 60s
 - Labels Traefik: router rule, entrypoint https, loadbalancer port 3000
 
 #### Variables de entorno producción

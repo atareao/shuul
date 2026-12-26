@@ -46,7 +46,7 @@ services:
         - CMD
         - curl
         - -f
-        - http://localhost:3000/api/v1/health/
+        - http://localhost:3000/api/v1/health
       interval: 60s
       timeout: 5s
       retries: 3
