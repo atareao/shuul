@@ -12,7 +12,7 @@ Issues #174 y #175 cerrados. Sin tarea en curso.
   - `frontend/src/pages/admin/blocklists_page.test.tsx`: spies no-op de `message.warning/error/success/loading`, test de regresión (sin portal `.ant-message` tras refresh fallido, primero en el `describe`), `afterEach` con `act()` + `setTimeout(0)` + `setImmediate` (con fallback).
   - `frontend/src/test/setup.ts`: `afterAll` global con 3 vueltas de drenaje del scheduler.
   - Change `2026-12-26-fix-blocklists-test-flaky` archivado · `plans/PLAN-006-ARCHIVED.md` · `docs/blocklists-test-flaky.md`. Issue #175 cerrado.
-- Rama actual: `develop`, HEAD `85b3c81`. Working tree limpio.
+- Rama actual: `develop`, al día con `origin/develop`; working tree limpio.
 - Contenedor local `shuul-local` (podman, `localhost/shuul:local` v0.27.0) sigue arriba en :13000 (sin healthcheck definido; creado antes del fix de #174) → `podman stop shuul-local`.
 
 ## Pendiente
