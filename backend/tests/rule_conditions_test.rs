@@ -70,16 +70,12 @@ async fn create_migrated_pool() -> SqlitePool {
 /// la de `rule_conditions` sin `is_tor` es la creación de la tabla, la que
 /// menciona ambas es el backfill de `is_tor`. En RED la de `is_tor` no existe y
 /// su hueco queda `None`.
-/// Pool `SQLite` en memoria con todas las migraciones **excepto** las dos de
-/// `rule_conditions`, que se devuelven aparte: la que **crea** la tabla (F2b-1) y
-/// la que **proyecta** `is_tor` (F2b-3).
 ///
-/// Sirve para simular una base ya desplegada antes de F2b-1 (el test de su
-/// backfill) y antes de F2b-3 (el test del backfill de `is_tor`). Las dos
-/// migraciones se localizan por su **contenido** \u2014y nunca por un n\u00famero m\u00e1gico\u2014:
-/// la de `rule_conditions` sin `is_tor` es la creación de la tabla, la que
-/// menciona ambas es el backfill de `is_tor`. En RED la de `is_tor` no existe y
-/// su hueco queda `None`.
+/// Este harness salta las down migrations (`.down.sql`) porque sqlx las carga
+/// con el mismo `version` que la up migration, y aplicarlas contra una BD recién
+/// creada destruiría tablas que aún no existen (`DROP TABLE ip_list_entries`).
+/// La localización usa espacios ("rule conditions", "is tor") porque sqlx
+/// reemplaza `_` por ` ` en las descripciones (fuél `replace('_', " ")`).
 async fn migrated_pool_without_conditions_migrations()
 -> (SqlitePool, Option<String>, Option<String>) {
     let opts = SqliteConnectOptions::from_str("sqlite::memory:")
@@ -101,16 +97,28 @@ async fn migrated_pool_without_conditions_migrations()
     let mut create_sql: Option<String> = None;
     let mut is_tor_sql: Option<String> = None;
     for migration in &migrations {
+        // sqlx carga también los `.down.sql` como migraciones con el mismo
+        // `version`; aplicarlas contra una BD recién creada destruiría tablas
+        // que aún no existen (`DROP TABLE ip_list_entries`). `migrator.run()`
+        // las filtra con `is_down_migration()`; este bucle manual debe hacer
+        // lo mismo.
+        if migration.migration_type.is_down_migration() {
+            continue;
+        }
+
         let sql = migration.sql.as_ref();
         let desc = &migration.description;
-        let mentions_rule_conditions = desc.contains("rule_conditions");
-        let mentions_is_tor = desc.contains("is_tor");
+        // sqlx construye la descripción con `replace('_', " ")` (source.rs):
+        // `create_rule_conditions` → "create rule conditions". Las búsquedas
+        // con guion bajo nunca casaban.
+        let mentions_rule_conditions = desc.contains("rule conditions");
+        let mentions_is_tor = desc.contains("is tor");
         if mentions_rule_conditions && mentions_is_tor {
-            is_tor_sql = Some(sql.to_string());
+            is_tor_sql = Some(strip_sql_comments(sql.to_string()));
             continue;
         }
         if mentions_rule_conditions {
-            create_sql = Some(sql.to_string());
+            create_sql = Some(strip_sql_comments(sql.to_string()));
             continue;
         }
         sqlx::raw_sql(sql)
@@ -125,6 +133,60 @@ async fn migrated_pool_without_conditions_migrations()
     }
 
     (pool, create_sql, is_tor_sql)
+}
+
+/// Strip los comentarios SQL (`--` y `/* */`) del texto, conservando solo las
+/// verdas. Utile para preparar SQL capturado de migraciones pa `execute_multi_statement`
+/// puede partirlo sin entender los comentarios en medio de un `;`.
+fn strip_sql_comments(sql: String) -> String {
+    let mut result = String::new();
+    let mut in_line_comment = false;
+    let mut in_block_comment = false;
+    let mut chars = sql.chars().into_iter();
+    let mut current = chars.next();
+    let mut next = chars.next();
+
+    while let Some(c) = current {
+        // Detect line comment start `--`
+        if !in_line_comment && !in_block_comment {
+            if c == '-' && next == Some('-') {
+                in_line_comment = true;
+                current = chars.next();
+                next = chars.next();
+                continue;
+            }
+            // Detect block comment start `/*`
+            if c == '/' && next == Some('*') {
+                in_block_comment = true;
+                current = chars.next();
+                next = chars.next();
+                continue;
+            }
+            // Detect block comment end `*/`
+            if c == '*' && next == Some('/') {
+                in_block_comment = false;
+                current = chars.next();
+                next = chars.next();
+                continue;
+            }
+        }
+
+        // If in line comment, only exit at newline
+        if in_line_comment {
+            if c == '\n' || c == '\r' {
+                in_line_comment = false;
+                result.push(c);
+            }
+        } else if !in_block_comment {
+            // Not in any comment, emit the character
+            result.push(c);
+        }
+
+        current = next;
+        next = chars.next();
+    }
+
+    result
 }
 
 /// Ejecuta un SQL que puede contener múltiples sentencias separadas por punto y coma.
