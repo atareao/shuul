@@ -16,12 +16,22 @@ Issues #174 y #175 cerrados. Sin tarea en curso.
 - Contenedor local `shuul-local` (podman, `localhost/shuul:local` v0.27.0) sigue arriba en :13000 (sin healthcheck definido; creado antes del fix de #174) → `podman stop shuul-local`.
 
 ## Pendiente
-Nada obligatorio. Backlog sugerido (candidatos a issue, sin crear):
+Nada obligatorio. Backlog sugerido (candidatos a issue, sin crear) y issues recientes creados en GitHub:
+
+### Backlog de follow-ups (referenciados de #174 y #175)
 1. `/api/v1/*` desconocido devuelve `200` con `index.html` de la SPA en vez de `404` — enmascara URLs mal escritas (raíz de #174).
+   - **Issue creado:** #180
 2. `backend/migrations/20260902000000_initial_schema.up.sql`: `safe_paths` con `^/api/v1/health/` (regex con barra final), no casa con `/api/v1/health`.
+   - **Issue creado:** #181
 3. Warnings clippy preexistentes en `backend/tests/integration.rs`, `tests/rate_limiting_test.rs`, `tests/report_per_rule_ban_test.rs` (y otros que reporta `cargo clippy --all-targets`).
+   - **Issue creado:** #182
 4. Si otro test de frontend falla con `window is not defined`, aplicar el patrón de #175 (spies no-op / drenaje) o valorar mock global de `message` en `setup.ts`.
 5. `.env` local (no versionado, en `.gitignore`) tiene `DATABASE_URL=sqlite:///data/shuul.db?mode=rwc` añadido durante pruebas manuales: no afecta al repo, revisar si se quiere dejar.
+
+### Issues recientes creados (GitHub)
+- **#180** `/api/v1/* desconocido devuelve 200 en vez de 404` — relacionado con #174; SPA devuelve 200 con index.html para rutas /api/v1/* no definidas.
+- **#181** `safe_paths` con barra final en migration inicial — la migration usa regex `^/api/v1/health/` que no casa con la ruta real `/api/v1/health` (sin barra).
+- **#182** Warnings clippy preexistentes en tests backend — `cargo clippy --all-targets --all-features` reporta advertencias conocidas en varios ficheros de tests; no bloquean el desarrollo pero vale la pena revisar.
 
 ## Punto de partida
 ```bash
